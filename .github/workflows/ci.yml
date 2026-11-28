@@ -78,8 +78,8 @@ jobs:
           python scripts/build_ext.py
           python -m pip install coverage
 
-      - name: Run Python coverage gate (>= 85%)
+      - name: Run Python coverage gate (>= 95%)
         env:
           MONGORY_SPEC_DIR: ${{ github.workspace }}/mongory-spec
-          MIN_LINE_COVERAGE: "85"
+          MIN_LINE_COVERAGE: "95"
         run: python scripts/run_coverage.py
