@@ -7,7 +7,6 @@ import unittest
 from typing import Any
 
 import mongory
-from mongory._tree import _format_val
 
 
 class _CustomMapping(Mapping[str, Any]):
@@ -92,13 +91,21 @@ class NormalizeAndEdgeTest(unittest.TestCase):
             converters={int: lambda x: x * 2},
         )
         self.assertTrue(m_conv.match(_CustomMapping({"flag": True, "score": 20})))
+        self.assertFalse(m_conv.match(_CustomMapping({"flag": True, "score": 10})))
+        self.assertFalse(m_conv.match(_CustomMapping({"flag": False, "score": 20})))
 
         m_seq = mongory.compile({"tags": "py"})
         self.assertTrue(m_seq.match(_CustomMapping({"tags": _CustomSequence(["go", "py"])})))
 
-        # Non-JSON-serializable value falls back to repr() in _tree._format_val
-        obj = object()
-        self.assertEqual(_format_val(obj), repr(obj))
+        # Non-JSON-serializable value falls back to repr() via public trace()
+        class _Opaque:
+            def __repr__(self) -> str:
+                return "<Opaque>"
+
+        m_obj = mongory.compile({"a": {"$exists": True}})
+        matched, trace_text = m_obj.trace({"a": _Opaque()})
+        self.assertTrue(matched)
+        self.assertIn("<Opaque>", trace_text)
 
 
 if __name__ == "__main__":
