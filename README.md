@@ -64,6 +64,7 @@ via_builtin = list(filter(matcher, users))   # [Ann, Bob]
 - **Use Mongory when**: filter/routing rules come from JSON/DB/config/API, need identical semantics across Python + TS/Go/Ruby services, or need `explain()` / `trace()` to show why a record failed.
 - **Don't use Mongory when**: your filter is a simple static list comprehension hardcoded in Python, or when you need a full aggregation pipeline (`$group`, `$lookup`, `$project`).
 - **Python ergonomics built in**: immune to Python's `bool <: int` trap (`True != 1`, `False != 0`), supports `re.compile` patterns, optional `mongory.op` constants, and `dict` / `dataclass` / custom object inputs via shallow `PyObject*` adapters.
+- **Differences from MongoDB**: Mongory is MongoDB-style, not MongoDB-compatible. A nested object condition matches a subset of fields (use `$eq` for an exact document), several comparisons on one array field must hold for the same element, and negative indexes count from the end of an array. `$every`, `$present`, field-level `$and`/`$or`/`$nor`, and `$size` with operators are Mongory extensions. Full list with examples: [Differences from MongoDB](https://github.com/mongoryhq/mongory-spec/blob/main/docs/mongodb-differences.md).
 
 ## Benchmark Snapshot
 
