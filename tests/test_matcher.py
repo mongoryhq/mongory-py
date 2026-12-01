@@ -347,6 +347,19 @@ class TestMongoryPythonAPI(unittest.TestCase):
         m.condition["a"]["b"] = 2
         self.assertEqual(m.condition, {"a": {"b": 1}})
 
+    def test_custom_operator_missing_parent_receives_none_and_false(self) -> None:
+        seen: list[tuple[Any, bool]] = []
+
+        def capture_pred(value: Any, exists: bool) -> bool:
+            seen.append((value, exists))
+            return not exists and value is None
+
+        m = mongory.compile({"a.b": {"$capture": True}}, operators={"$capture": lambda arg: capture_pred})
+        self.assertTrue(m.match({}))
+        self.assertTrue(m.match({"a": 1}))
+        self.assertFalse(m.match({"a": {"b": None}}))
+        self.assertEqual(seen, [(None, False), (None, False), (None, True)])
+
 
 if __name__ == "__main__":
     unittest.main()
