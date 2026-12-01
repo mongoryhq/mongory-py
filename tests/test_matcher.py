@@ -122,9 +122,13 @@ class TestMongoryPythonAPI(unittest.TestCase):
         self.assertIn("Field", plan_text)
         plan_tree = m.explain_tree()
         self.assertEqual(plan_tree["name"], "And")
+        self.assertIsInstance(plan_tree["condition"], dict)
         self.assertEqual(len(plan_tree["children"]), 3)
+        leaf_conditions = {child["field"]: child["children"][0]["condition"] for child in plan_tree["children"]}
+        self.assertEqual(leaf_conditions, {"name": "^A", "age": 18, "active": True})
 
-        matched, trace_text = m.trace({"name": "Bob", "age": 15, "active": False})
+        rec = {"name": "Bob", "age": 15, "active": False}
+        matched, trace_text = m.trace(rec)
         self.assertFalse(matched)
         self.assertIn("[FAIL]", trace_text)
         self.assertIn("[SKIP]", trace_text)
@@ -132,6 +136,7 @@ class TestMongoryPythonAPI(unittest.TestCase):
         matched2, trace_tree = m.trace_tree({"name": "Alice", "age": 25, "active": True})
         self.assertTrue(matched2)
         self.assertEqual(trace_tree["result"], "pass")
+        self.assertEqual(trace_tree["record"], {"name": "Alice", "age": 25, "active": True})
 
     def test_compile_scoped_converters_and_custom_operators(self) -> None:
         def compile_money_gte(target: Any):
@@ -359,6 +364,93 @@ class TestMongoryPythonAPI(unittest.TestCase):
         self.assertTrue(m.match({"a": 1}))
         self.assertFalse(m.match({"a": {"b": None}}))
         self.assertEqual(seen, [(None, False), (None, False), (None, True)])
+
+    def test_regex_explain_consistent_before_and_after_match(self) -> None:
+        m_str = mongory.compile({"name": {"$regex": "^a"}})
+        m_opt = mongory.compile({"name": {"$regex": "^a", "$options": "i"}})
+        m_re = mongory.compile({"name": re.compile(r"^a", re.IGNORECASE)})
+        for m in (m_str, m_opt, m_re):
+            expected_match = m is not m_str
+            before_tree = m.explain_tree()
+            before_text = m.explain()
+            self.assertEqual(before_tree["children"][0]["condition"], "^a")
+            self.assertEqual(m.match({"name": "Alice"}), expected_match)
+            self.assertEqual(m.explain_tree(), before_tree)
+            self.assertEqual(m.explain(), before_text)
+            self.assertIn('Regex("^a")', before_text)
+            traced_ok, trace_tree = m.trace_tree({"name": "Alice"})
+            self.assertEqual(traced_ok, expected_match)
+            self.assertEqual(trace_tree["children"][0]["condition"], "^a")
+
+    def test_size_combined_with_custom_operator_receives_length(self) -> None:
+        seen: list[tuple[Any, bool]] = []
+
+        def check_even(value: Any, exists: bool) -> bool:
+            seen.append((value, exists))
+            return exists and isinstance(value, int) and value % 2 == 0
+
+        m = mongory.compile(
+            {"tags": {"$size": {"$even": True}}},
+            operators={"$even": lambda _arg: check_even},
+        )
+        self.assertTrue(m.match({"tags": ["a", "b"]}))
+        self.assertFalse(m.match({"tags": ["a"]}))
+        self.assertEqual(seen, [(2, True), (1, True)])
+
+    def test_lone_surrogate_key_is_rejected(self) -> None:
+        with self.assertRaises(mongory.InvalidConditionError) as ctx:
+            mongory.compile({"\ud800": 1})
+        self.assertIsInstance(ctx.exception.__cause__, UnicodeEncodeError)
+
+    def test_trace_tree_blocks_reentrant_match_and_trace(self) -> None:
+        holder: list[mongory.Matcher] = []
+
+        def reenter_match(_val: Any, _exists: bool) -> bool:
+            holder[0].match({"x": 1})
+            return True
+
+        m_match = mongory.compile({"x": {"$re": True}}, operators={"$re": lambda _a: reenter_match})
+        holder.append(m_match)
+        with self.assertRaises(mongory.MongoryError):
+            m_match.trace_tree({"x": 1})
+
+        holder2: list[mongory.Matcher] = []
+
+        def reenter_trace(_val: Any, _exists: bool) -> bool:
+            holder2[0].trace_tree({"x": 1})
+            return True
+
+        m_trace = mongory.compile({"x": {"$re": True}}, operators={"$re": lambda _a: reenter_trace})
+        holder2.append(m_trace)
+        with self.assertRaises(mongory.MongoryError):
+            m_trace.trace_tree({"x": 1})
+
+    def test_custom_operator_arg_validation_and_limits(self) -> None:
+        cyclic: dict[str, Any] = {}
+        cyclic["self"] = cyclic
+        ops = {"$noop": lambda _arg: (lambda _v, _e: True)}
+        with self.assertRaises(mongory.InvalidConditionError):
+            mongory.compile({"x": {"$noop": cyclic}}, operators=ops)
+
+        deep_arg: Any = 1
+        for _ in range(10):
+            deep_arg = [deep_arg]
+        with self.assertRaises(mongory.LimitExceededError):
+            mongory.compile({"x": {"$noop": deep_arg}}, operators=ops, max_depth=5)
+
+        deep_cond: dict[str, Any] = {"leaf": 1}
+        for _ in range(70):
+            deep_cond = {"next": deep_cond}
+        m_deep = mongory.compile(deep_cond, max_depth=100)
+        rec: dict[str, Any] = {"leaf": 1}
+        for _ in range(70):
+            rec = {"next": rec}
+        self.assertTrue(m_deep.match(rec))
+
+        m_tuple = mongory.compile({"x": {"$noop": ({"a": [1]},)}}, operators=ops)
+        cond_copy = m_tuple.condition
+        cond_copy["x"]["$noop"][0]["a"].append(2)
+        self.assertEqual(m_tuple.condition["x"]["$noop"], ({"a": [1]},))
 
 
 if __name__ == "__main__":

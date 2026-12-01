@@ -4,37 +4,43 @@
  */
 #include "mongory_ext_internal.h"
 
-static mongory_value *py_value_converter_shallow_adapter(mongory_memory_pool *pool, void *value) {
-  return py_to_mongory_value_shallow(pool, (PyObject *)value);
-}
-
 /* ============================================================================
  * Regex Adapters (Python `re` module)
  * ============================================================================ */
 
-static PyObject *py_mongory_regex_cache(mongory_memory_pool *pool, mongory_value *pattern, PyObject *compiled_re) {
+static PyObject *py_mongory_regex_compile(mongory_memory_pool *pool, mongory_value *pattern, long flags,
+                                          bool has_flags) {
   if (pattern->type == MONGORY_TYPE_REGEX && pattern->data.regex) {
-    Py_DECREF(compiled_re);
     return (PyObject *)pattern->data.regex;
+  }
+  PyObject *pat_str = (PyObject *)pattern->origin;
+  PyObject *compiled_re = has_flags
+      ? PyObject_CallMethod(py_re_module, "compile", "Ol", pat_str, flags)
+      : PyObject_CallMethod(py_re_module, "compile", "O", pat_str);
+  if (!compiled_re) {
+    py_capture_callback_error_as(py_invalid_condition_error, "Invalid $regex pattern");
+    return NULL;
   }
   mongory_memory_pool *pattern_pool = pattern->pool;
   py_mongory_memory_pool_t *py_pattern_pool = (py_mongory_memory_pool_t *)pattern_pool;
   py_mongory_matcher_t *owner = py_pattern_pool ? py_pattern_pool->owner : NULL;
+  void *orig_origin = pattern->origin;
   mongory_value *temp_val = mongory_value_wrap_regex(pool, (void *)compiled_re);
-  if (temp_val) {
-    memcpy(pattern, temp_val, sizeof(mongory_value));
-    pattern->pool = pattern_pool;
-    pattern->origin = (void *)compiled_re;
-    if (owner && owner->keep_alive_list) {
-      py_track_owned_ref(owner->keep_alive_list, compiled_re);
-    } else if (py_pattern_pool && py_pattern_pool->scratch_refs) {
-      py_track_owned_ref(py_pattern_pool->scratch_refs, compiled_re);
-    } else {
+  PyObject *track_list = (owner && owner->keep_alive_list)
+      ? owner->keep_alive_list
+      : (py_pattern_pool ? py_pattern_pool->scratch_refs : NULL);
+  if (!temp_val || !py_track_owned_ref(track_list, compiled_re)) {
+    if (!temp_val) {
       Py_DECREF(compiled_re);
+      pool->error = &MONGORY_ALLOC_ERROR;
+    } else {
+      py_capture_callback_error();
     }
-  } else {
-    Py_DECREF(compiled_re);
+    return NULL;
   }
+  memcpy(pattern, temp_val, sizeof(mongory_value));
+  pattern->pool = pattern_pool;
+  pattern->origin = orig_origin;
   return compiled_re;
 }
 
@@ -48,13 +54,8 @@ static bool py_mongory_regex_match_adapter(mongory_memory_pool *pool, mongory_va
   if (pattern->type == MONGORY_TYPE_REGEX && pattern->data.regex) {
     py_re = (PyObject *)pattern->data.regex;
   } else if (pattern->type == MONGORY_TYPE_STRING && pattern->origin) {
-    PyObject *pat_str = (PyObject *)pattern->origin;
-    PyObject *compiled = PyObject_CallMethod(py_re_module, "compile", "O", pat_str);
-    if (!compiled) {
-      py_capture_callback_error_as(py_invalid_condition_error, "Invalid $regex pattern");
-      return false;
-    }
-    py_re = py_mongory_regex_cache(pool, pattern, compiled);
+    py_re = py_mongory_regex_compile(pool, pattern, 0, false);
+    if (!py_re) return false;
   } else {
     return false;
   }
@@ -81,31 +82,47 @@ static bool py_mongory_regex_options_match_adapter(mongory_memory_pool *pool, mo
       else if (*flag == 'm') flags |= 8;  /* re.MULTILINE */
       else if (*flag == 's') flags |= 16; /* re.DOTALL */
     }
-    PyObject *pat_str = (PyObject *)pattern->origin;
-    PyObject *compiled = PyObject_CallMethod(py_re_module, "compile", "Ol", pat_str, flags);
-    if (!compiled) {
-      py_capture_callback_error_as(py_invalid_condition_error, "Invalid $regex pattern");
+    if (!py_mongory_regex_compile(pool, pattern, flags, true)) {
       return false;
     }
-    py_mongory_regex_cache(pool, pattern, compiled);
   }
   return py_mongory_regex_match_adapter(pool, pattern, value);
 }
 
 static char *py_mongory_regex_stringify_adapter(mongory_memory_pool *pool, mongory_value *pattern) {
-  if (!pattern || pattern->type != MONGORY_TYPE_REGEX || !pattern->data.regex) {
+  if (!pool || !pattern || pattern->type != MONGORY_TYPE_REGEX || !pattern->data.regex) {
     return NULL;
   }
-  py_mongory_memory_pool_t *py_pool = (py_mongory_memory_pool_t *)pool;
   PyObject *py_re = (PyObject *)pattern->data.regex;
   PyObject *pat_attr = PyObject_GetAttrString(py_re, "pattern");
-  if (!pat_attr) {
-    PyErr_Clear();
-    return NULL;
+  if (pat_attr && PyUnicode_Check(pat_attr)) {
+    const char *cstr = PyUnicode_AsUTF8(pat_attr);
+    if (cstr) {
+      size_t len = strlen(cstr);
+      char *out = (char *)MG_ALLOC(pool, len + 1);
+      if (out) {
+        memcpy(out, cstr, len + 1);
+      }
+      Py_DECREF(pat_attr);
+      return out;
+    }
   }
-  const char *cstr = PyUnicode_AsUTF8(pat_attr);
-  py_track_owned_ref(py_pool ? py_pool->scratch_refs : NULL, pat_attr);
-  return (char *)cstr;
+  Py_XDECREF(pat_attr);
+  PyErr_Clear();
+
+  PyObject *repr_obj = PyObject_Repr(py_re);
+  const char *fallback = repr_obj ? PyUnicode_AsUTF8(repr_obj) : NULL;
+  if (!fallback) {
+    PyErr_Clear();
+    fallback = "<regex>";
+  }
+  size_t len = strlen(fallback);
+  char *out = (char *)MG_ALLOC(pool, len + 1);
+  if (out) {
+    memcpy(out, fallback, len + 1);
+  }
+  Py_XDECREF(repr_obj);
+  return out;
 }
 
 /* ============================================================================
@@ -122,9 +139,13 @@ static bool py_mongory_custom_matcher_lookup(char *key, void *extern_ctx) {
     py_capture_callback_error();
     return false;
   }
-  bool ok = PyObject_IsTrue(res) == 1;
+  int truth = PyObject_IsTrue(res);
   Py_DECREF(res);
-  return ok;
+  if (truth < 0) {
+    py_capture_callback_error();
+    return false;
+  }
+  return truth == 1;
 }
 
 static mongory_matcher_custom_context *py_mongory_custom_matcher_build(char *key, mongory_value *condition, void *ctx) {
@@ -194,8 +215,11 @@ static mongory_matcher_custom_context *py_mongory_custom_matcher_build(char *key
   }
 
   Py_INCREF(pred_obj);
-  if (owner && owner->keep_alive_list) {
-    py_track_owned_ref(owner->keep_alive_list, pred_obj);
+  if (!py_track_owned_ref(owner ? owner->keep_alive_list : NULL, pred_obj)) {
+    Py_DECREF(built);
+    py_capture_callback_error();
+    py_set_pool_error(pool, "Failed to track custom operator predicate");
+    return NULL;
   }
   Py_DECREF(built);
 
@@ -209,9 +233,20 @@ static mongory_matcher_custom_context *py_mongory_custom_matcher_build(char *key
 static bool py_mongory_custom_matcher_match(void *external_matcher, mongory_value *value) {
   if (!external_matcher || py_callback_aborted()) return false;
   PyObject *pred = (PyObject *)external_matcher;
-  PyObject *arg = (value && value->origin) ? (PyObject *)value->origin : Py_None;
+  PyObject *arg = NULL;
+  if (value != NULL) {
+    arg = py_mongory_value_to_py(value);
+    if (!arg) {
+      py_capture_callback_error();
+      return false;
+    }
+  } else {
+    Py_INCREF(Py_None);
+    arg = Py_None;
+  }
   PyObject *exists_arg = (value != NULL) ? Py_True : Py_False;
   PyObject *res = PyObject_CallFunctionObjArgs(pred, arg, exists_arg, NULL);
+  Py_DECREF(arg);
   if (!res) {
     py_capture_callback_error();
     return false;
@@ -229,8 +264,6 @@ void py_mongory_register_adapters(void) {
   mongory_regex_func_set(py_mongory_regex_match_adapter);
   mongory_regex_options_func_set(py_mongory_regex_options_match_adapter);
   mongory_regex_stringify_func_set(py_mongory_regex_stringify_adapter);
-
-  mongory_value_converter_shallow_convert_set(py_value_converter_shallow_adapter);
 
   mongory_custom_matcher_lookup_func_set(py_mongory_custom_matcher_lookup);
   mongory_custom_matcher_build_func_set(py_mongory_custom_matcher_build);

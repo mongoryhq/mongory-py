@@ -32,6 +32,7 @@ struct py_mongory_matcher_t {
   PyThread_type_lock lock;
   unsigned long lock_owner;
   int lock_depth;
+  bool tracing;
   mongory_matcher *matcher;
   mongory_value *condition;
   py_mongory_memory_pool_t *pool;
@@ -71,19 +72,17 @@ extern PyObject *py_re_module;
 extern PyObject *py_re_pattern_type;
 extern PyTypeObject CMatcherType;
 
-/* Tracks a new reference `obj` (steals ownership) in `list`. */
-static inline void py_track_owned_ref(PyObject *list, PyObject *obj) {
-  if (!obj) return;
-  if (list) {
-    PyList_Append(list, obj);
-  }
+/* Tracks a new reference `obj` (steals ownership) in `list`. Returns false on append failure or NULL list. */
+static inline bool py_track_owned_ref(PyObject *list, PyObject *obj) {
+  if (!obj) return false;
+  bool ok = list && PyList_Append(list, obj) == 0;
   Py_DECREF(obj);
+  return ok;
 }
 
-/* Tracks a borrowed reference `obj` (increments refcount) in `list`. */
-static inline void py_track_borrowed_ref(PyObject *list, PyObject *obj) {
-  if (!obj || !list) return;
-  PyList_Append(list, obj);
+/* Tracks a borrowed reference `obj` (increments refcount) in `list`. Returns false on failure. */
+static inline bool py_track_borrowed_ref(PyObject *list, PyObject *obj) {
+  return obj && list && PyList_Append(list, obj) == 0;
 }
 
 /* Pool & call-frame error helpers (mongory_ext.c) */

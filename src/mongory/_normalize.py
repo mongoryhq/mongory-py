@@ -106,11 +106,7 @@ class CompileContext:
         return (display_name, pred)
 
     def convert_data(self, value: Any) -> Any:
-        for typ, fn in self.converters.items():
-            if typ is int and isinstance(value, bool):
-                continue
-            if isinstance(value, typ):
-                return fn(value)
+        value = self._apply_converter(value)
         if dataclasses.is_dataclass(value) and not isinstance(value, type):
             return {f.name: getattr(value, f.name) for f in dataclasses.fields(value)}
         if isinstance(value, Mapping) and not isinstance(value, dict):
@@ -177,9 +173,11 @@ class CompileContext:
         seen: set[int],
         nodes: list[int],
     ) -> Any:
-        # Preserve raw argument for custom operators unless a converter applies
+        # Preserve raw argument structure/types for custom operators unless a converter applies
         if parent_key in self.operators:
-            return self.convert_data(value)
+            converted = self.convert_data(value)
+            self._validate_custom_arg(converted, depth=depth, seen=seen, nodes=nodes)
+            return converted
 
         if parent_key in _LITERAL_OPERATORS:
             return self._copy_literal(value, depth=depth, seen=seen)
@@ -206,6 +204,27 @@ class CompileContext:
             if isinstance(value, typ):
                 return fn(value)
         return value
+
+    def _validate_custom_arg(
+        self,
+        value: Any,
+        *,
+        depth: int,
+        seen: set[int],
+        nodes: list[int],
+    ) -> None:
+        if isinstance(value, Mapping):
+            with self._enter_container(value, depth=depth + 1, seen=seen):
+                for key, item in value.items():
+                    self._bump_node(nodes)
+                    if not isinstance(key, str):
+                        raise self._invalid_condition_error(f"Condition key must be a str, got {type(key).__name__}")
+                    self._validate_custom_arg(item, depth=depth + 1, seen=seen, nodes=nodes)
+        elif isinstance(value, (list, tuple)):
+            with self._enter_container(value, depth=depth + 1, seen=seen):
+                for item in value:
+                    self._bump_node(nodes)
+                    self._validate_custom_arg(item, depth=depth + 1, seen=seen, nodes=nodes)
 
     @contextlib.contextmanager
     def _enter_container(self, container: Any, *, depth: int, seen: set[int]) -> Iterator[None]:

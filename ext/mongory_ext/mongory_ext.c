@@ -81,6 +81,7 @@ void py_capture_callback_error_as(PyObject *err_type, const char *prefix) {
     return;
   }
   PyObject *cause = py_fetch_exception();
+  if (!cause) return;
   PyErr_Format(err_type, "%s: %S", prefix, cause);
   PyObject *wrapped = py_fetch_exception();
   if (wrapped && cause) {
@@ -129,9 +130,13 @@ bool py_frame_finish(py_call_frame *frame, mongory_memory_pool *pool, PyObject *
   PyErr_SetString(err_type, msg);
   if (frame->build_cause) {
     PyObject *exc = py_fetch_exception();
-    PyException_SetCause(exc, frame->build_cause);
-    frame->build_cause = NULL;
-    py_raise_exception(exc);
+    if (exc) {
+      PyException_SetCause(exc, frame->build_cause);
+      frame->build_cause = NULL;
+      py_raise_exception(exc);
+    } else {
+      Py_CLEAR(frame->build_cause);
+    }
   }
   return true;
 }
@@ -149,7 +154,7 @@ py_mongory_memory_pool_t *py_mongory_memory_pool_new(py_mongory_matcher_t *owner
   PyObject *refs = PyList_New(0);
   if (!refs) {
     base->free(base);
-    free(base);
+    free(pool);
     return NULL;
   }
   memcpy(&pool->base, base, sizeof(mongory_memory_pool));
@@ -202,6 +207,8 @@ PyMODINIT_FUNC PyInit__mongory_ext(void) {
 
   PyObject *m = PyModule_Create(&mongory_ext_module);
   if (!m) {
+    Py_CLEAR(py_re_pattern_type);
+    Py_CLEAR(py_re_module);
     return NULL;
   }
 
@@ -223,6 +230,8 @@ PyMODINIT_FUNC PyInit__mongory_ext(void) {
 fail:
   Py_CLEAR(py_mongory_error);
   Py_CLEAR(py_invalid_condition_error);
+  Py_CLEAR(py_re_pattern_type);
+  Py_CLEAR(py_re_module);
   Py_DECREF(m);
   return NULL;
 }

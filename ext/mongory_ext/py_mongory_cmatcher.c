@@ -78,6 +78,31 @@ static void py_matcher_unlock(py_mongory_matcher_t *self) {
   }
 }
 
+static bool py_read_size_attr(PyObject *obj, const char *name, size_t *out, bool *has_val) {
+  *has_val = false;
+  if (!obj || obj == Py_None) return true;
+  PyObject *val = PyObject_GetAttrString(obj, name);
+  if (!val) {
+    if (PyErr_ExceptionMatches(PyExc_AttributeError)) {
+      PyErr_Clear();
+      return true;
+    }
+    return false;
+  }
+  if (val == Py_None) {
+    Py_DECREF(val);
+    return true;
+  }
+  size_t parsed = PyLong_AsSize_t(val);
+  Py_DECREF(val);
+  if (parsed == (size_t)-1 && PyErr_Occurred()) {
+    return false;
+  }
+  *out = parsed;
+  *has_val = true;
+  return true;
+}
+
 static int CMatcher_init(py_mongory_matcher_t *self, PyObject *args, PyObject *kwds) {
   static char *kwlist[] = {"condition", "context", NULL};
   PyObject *cond_obj = NULL;
@@ -95,6 +120,15 @@ static int CMatcher_init(py_mongory_matcher_t *self, PyObject *args, PyObject *k
     return -1;
   }
 
+  size_t ctx_depth = 0;
+  size_t ctx_nodes = 0;
+  bool has_depth = false;
+  bool has_nodes = false;
+  if (!py_read_size_attr(ctx_obj, "max_depth", &ctx_depth, &has_depth) ||
+      !py_read_size_attr(ctx_obj, "max_nodes", &ctx_nodes, &has_nodes)) {
+    return -1;
+  }
+
   self->keep_alive_list = PyList_New(0);
   self->pool = py_mongory_memory_pool_new(self);
   self->scratch_free_list = py_mongory_memory_pool_new(self);
@@ -109,12 +143,18 @@ static int CMatcher_init(py_mongory_matcher_t *self, PyObject *args, PyObject *k
   Py_INCREF(ctx_obj);
   self->context = ctx_obj;
 
+  size_t saved_depth = mongory_max_depth_get();
+  size_t saved_nodes = mongory_max_nodes_get();
   mongory_memory_pool *pool_base = &self->pool->base;
   py_call_frame frame;
   py_frame_enter(&frame);
+  if (has_depth) mongory_max_depth_set(ctx_depth);
+  if (has_nodes) mongory_max_nodes_set(ctx_nodes);
   self->key_cache = mongory_table_new(pool_base);
   self->condition = py_to_mongory_value_deep(pool_base, cond_obj);
   self->matcher = mongory_matcher_new(pool_base, self->condition, (void *)ctx_obj);
+  mongory_max_depth_set(saved_depth);
+  mongory_max_nodes_set(saved_nodes);
   py_frame_exit(&frame);
 
   if (py_frame_finish(&frame, pool_base, py_invalid_condition_error, "Failed to compile condition",
@@ -154,6 +194,11 @@ static bool py_matcher_check_ready(py_mongory_matcher_t *self) {
 static PyObject *CMatcher_match(py_mongory_matcher_t *self, PyObject *record) {
   if (!py_matcher_check_ready(self)) return NULL;
   py_matcher_lock(self);
+  if (self->tracing) {
+    py_matcher_unlock(self);
+    PyErr_SetString(py_mongory_error, "Cannot call match() re-entrantly while trace_tree() is active on the same Matcher");
+    return NULL;
+  }
   py_mongory_memory_pool_t *scratch = py_scratch_acquire(self);
   if (!scratch) {
     py_matcher_unlock(self);
@@ -174,7 +219,110 @@ static PyObject *CMatcher_match(py_mongory_matcher_t *self, PyObject *record) {
   return PyBool_FromLong(matched);
 }
 
-static PyObject *py_tree_node_to_dict(mongory_value *node_val) {
+static bool py_dict_set_owned(PyObject *dict, const char *key, PyObject *val) {
+  if (!val) return false;
+  int rc = PyDict_SetItemString(dict, key, val);
+  Py_DECREF(val);
+  return rc == 0;
+}
+
+static bool py_dict_set_cstr(PyObject *dict, const char *key, const char *s) {
+  return py_dict_set_owned(dict, key, PyUnicode_FromString(s));
+}
+
+typedef struct {
+  PyObject *dict;
+  mongory_memory_pool *pool;
+  bool ok;
+} py_tree_table_ctx_t;
+
+static PyObject *py_tree_value_to_py(mongory_value *val, mongory_memory_pool *pool);
+
+static bool py_tree_table_entry_cb(char *key, mongory_value *val, void *acc) {
+  py_tree_table_ctx_t *ctx = (py_tree_table_ctx_t *)acc;
+  PyObject *py_val = py_tree_value_to_py(val, ctx->pool);
+  if (!py_val) {
+    ctx->ok = false;
+    return false;
+  }
+  if (PyDict_SetItemString(ctx->dict, key ? key : "", py_val) < 0) {
+    Py_DECREF(py_val);
+    ctx->ok = false;
+    return false;
+  }
+  Py_DECREF(py_val);
+  return true;
+}
+
+static PyObject *py_tree_value_to_py(mongory_value *val, mongory_memory_pool *pool) {
+  if (!val) {
+    Py_RETURN_NONE;
+  }
+  if (val->type == MONGORY_TYPE_REGEX && val->to_str) {
+    char *s = val->to_str(val, pool);
+    if (!s) {
+      if (pool && pool->error) {
+        if (pool->error->type == MONGORY_ERROR_MEMORY) {
+          return PyErr_NoMemory();
+        }
+        PyErr_SetString(py_mongory_error, pool->error->message ? pool->error->message : "Regex stringify failed");
+        return NULL;
+      }
+      Py_RETURN_NONE;
+    }
+    return PyUnicode_FromString(s);
+  }
+  if (val->origin != NULL) {
+    PyObject *orig = (PyObject *)val->origin;
+    Py_INCREF(orig);
+    return orig;
+  }
+  switch (val->type) {
+    case MONGORY_TYPE_NULL:
+      Py_RETURN_NONE;
+    case MONGORY_TYPE_BOOL:
+      if (val->data.b) Py_RETURN_TRUE;
+      Py_RETURN_FALSE;
+    case MONGORY_TYPE_INT:
+      return PyLong_FromLongLong((long long)val->data.i);
+    case MONGORY_TYPE_DOUBLE:
+      return PyFloat_FromDouble(val->data.d);
+    case MONGORY_TYPE_STRING:
+      return PyUnicode_FromString(val->data.s ? val->data.s : "");
+    case MONGORY_TYPE_ARRAY: {
+      mongory_array *arr = val->data.a;
+      size_t count = arr ? arr->count : 0;
+      PyObject *list = PyList_New((Py_ssize_t)count);
+      if (!list) return NULL;
+      for (size_t i = 0; i < count; i++) {
+        PyObject *item = py_tree_value_to_py(arr->get(arr, i), pool);
+        if (!item) {
+          Py_DECREF(list);
+          return NULL;
+        }
+        PyList_SET_ITEM(list, (Py_ssize_t)i, item);
+      }
+      return list;
+    }
+    case MONGORY_TYPE_TABLE: {
+      PyObject *dict = PyDict_New();
+      if (!dict) return NULL;
+      if (val->data.t && val->data.t->each) {
+        py_tree_table_ctx_t ctx = {dict, pool, true};
+        val->data.t->each(val->data.t, &ctx, py_tree_table_entry_cb);
+        if (!ctx.ok) {
+          Py_DECREF(dict);
+          return NULL;
+        }
+      }
+      return dict;
+    }
+    default:
+      Py_RETURN_NONE;
+  }
+}
+
+static PyObject *py_tree_node_to_dict(mongory_value *node_val, mongory_memory_pool *pool) {
   if (!node_val || node_val->type != MONGORY_TYPE_TABLE || !node_val->data.t) {
     Py_RETURN_NONE;
   }
@@ -184,64 +332,58 @@ static PyObject *py_tree_node_to_dict(mongory_value *node_val) {
 
   mongory_value *name_val = node->get(node, "name");
   if (name_val && name_val->type == MONGORY_TYPE_STRING) {
-    PyObject *s = PyUnicode_FromString(name_val->data.s ? name_val->data.s : "");
-    PyDict_SetItemString(dict, "name", s);
-    Py_XDECREF(s);
+    if (!py_dict_set_cstr(dict, "name", name_val->data.s ? name_val->data.s : "")) goto error;
   }
 
   mongory_value *cond_val = node->get(node, "condition");
-  PyObject *py_cond = py_mongory_value_to_py(cond_val);
-  if (py_cond) {
-    PyDict_SetItemString(dict, "condition", py_cond);
-    Py_DECREF(py_cond);
-  }
+  if (!py_dict_set_owned(dict, "condition", py_tree_value_to_py(cond_val, pool))) goto error;
 
   mongory_value *prio_val = node->get(node, "priority");
   if (prio_val && prio_val->type == MONGORY_TYPE_DOUBLE) {
-    PyObject *p = PyFloat_FromDouble(prio_val->data.d);
-    PyDict_SetItemString(dict, "priority", p);
-    Py_XDECREF(p);
+    if (!py_dict_set_owned(dict, "priority", PyFloat_FromDouble(prio_val->data.d))) goto error;
   }
 
   mongory_value *field_val = node->get(node, "field");
   if (field_val && field_val->type == MONGORY_TYPE_STRING && field_val->data.s) {
-    PyObject *f = PyUnicode_FromString(field_val->data.s);
-    PyDict_SetItemString(dict, "field", f);
-    Py_XDECREF(f);
+    if (!py_dict_set_cstr(dict, "field", field_val->data.s)) goto error;
   }
 
   mongory_value *rec_val = node->get(node, "record");
   if (rec_val) {
-    PyObject *r = py_mongory_value_to_py(rec_val);
-    if (r) {
-      PyDict_SetItemString(dict, "record", r);
-      Py_DECREF(r);
-    }
+    if (!py_dict_set_owned(dict, "record", py_tree_value_to_py(rec_val, pool))) goto error;
   }
 
   mongory_value *res_val = node->get(node, "result");
   if (res_val && res_val->type == MONGORY_TYPE_STRING && res_val->data.s) {
-    PyObject *r = PyUnicode_FromString(res_val->data.s);
-    PyDict_SetItemString(dict, "result", r);
-    Py_XDECREF(r);
+    if (!py_dict_set_cstr(dict, "result", res_val->data.s)) goto error;
   }
 
   mongory_value *children_val = node->get(node, "children");
   PyObject *children_list = PyList_New(0);
+  if (!children_list) goto error;
   if (children_val && children_val->type == MONGORY_TYPE_ARRAY && children_val->data.a) {
     mongory_array *arr = children_val->data.a;
     for (size_t i = 0; i < arr->count; i++) {
-      PyObject *child = py_tree_node_to_dict(arr->get(arr, i));
-      if (child) {
-        PyList_Append(children_list, child);
-        Py_DECREF(child);
+      PyObject *child = py_tree_node_to_dict(arr->get(arr, i), pool);
+      if (!child) {
+        Py_DECREF(children_list);
+        goto error;
+      }
+      int rc = PyList_Append(children_list, child);
+      Py_DECREF(child);
+      if (rc < 0) {
+        Py_DECREF(children_list);
+        goto error;
       }
     }
   }
-  PyDict_SetItemString(dict, "children", children_list);
-  Py_DECREF(children_list);
+  if (!py_dict_set_owned(dict, "children", children_list)) goto error;
 
   return dict;
+
+error:
+  Py_DECREF(dict);
+  return NULL;
 }
 
 static PyObject *CMatcher_explain_tree(py_mongory_matcher_t *self, PyObject *Py_UNUSED(ignored)) {
@@ -261,7 +403,7 @@ static PyObject *CMatcher_explain_tree(py_mongory_matcher_t *self, PyObject *Py_
 
   PyObject *py_tree = NULL;
   if (!py_frame_finish(&frame, scratch_base, py_mongory_error, "Explain failed", !tree)) {
-    py_tree = py_tree_node_to_dict(tree);
+    py_tree = py_tree_node_to_dict(tree, scratch_base);
   }
   py_scratch_release(self, scratch);
   py_matcher_unlock(self);
@@ -271,6 +413,11 @@ static PyObject *CMatcher_explain_tree(py_mongory_matcher_t *self, PyObject *Py_
 static PyObject *CMatcher_trace_tree(py_mongory_matcher_t *self, PyObject *record) {
   if (!py_matcher_check_ready(self)) return NULL;
   py_matcher_lock(self);
+  if (self->tracing) {
+    py_matcher_unlock(self);
+    PyErr_SetString(py_mongory_error, "Cannot call trace_tree() re-entrantly on the same Matcher");
+    return NULL;
+  }
   py_mongory_memory_pool_t *trace_pool = py_mongory_memory_pool_new(self);
   if (!trace_pool) {
     py_matcher_unlock(self);
@@ -283,13 +430,15 @@ static PyObject *CMatcher_trace_tree(py_mongory_matcher_t *self, PyObject *recor
   mongory_value *data_val = py_to_mongory_value_shallow(trace_base, record);
   mongory_value *tree = NULL;
   if (data_val && !trace_base->error && !frame.exc) {
+    self->tracing = true;
     tree = mongory_matcher_trace_tree(self->matcher, data_val);
+    self->tracing = false;
   }
   py_frame_exit(&frame);
 
   PyObject *py_tree = NULL;
   if (!py_frame_finish(&frame, trace_base, py_invalid_condition_error, "Trace evaluation failed", !tree)) {
-    py_tree = py_tree_node_to_dict(tree);
+    py_tree = py_tree_node_to_dict(tree, trace_base);
   }
   py_mongory_memory_pool_destroy(trace_pool);
   py_matcher_unlock(self);

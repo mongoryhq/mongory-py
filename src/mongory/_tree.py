@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import Any
 
 
@@ -23,21 +24,25 @@ def _format_node_label(node: dict[str, Any]) -> str:
     return f"{name}({_format_val(cond)})"
 
 
-def render_explain_tree(root: dict[str, Any]) -> str:
-    lines: list[str] = [_format_node_label(root)]
+def _render_tree(root: dict[str, Any], fmt_node: Callable[[dict[str, Any]], str]) -> str:
+    lines: list[str] = [fmt_node(root)]
 
     def walk(children: list[dict[str, Any]], prefix: str) -> None:
         total = len(children)
         for idx, child in enumerate(children):
             is_last = idx == total - 1
             branch = "└── " if is_last else "├── "
-            lines.append(f"{prefix}{branch}{_format_node_label(child)}")
+            lines.append(f"{prefix}{branch}{fmt_node(child)}")
             sub = child.get("children") or []
             if sub:
                 walk(sub, prefix + ("    " if is_last else "│   "))
 
     walk(root.get("children") or [], "")
     return "\n".join(lines)
+
+
+def render_explain_tree(root: dict[str, Any]) -> str:
+    return _render_tree(root, _format_node_label)
 
 
 def render_trace_tree(root: dict[str, Any]) -> str:
@@ -48,17 +53,4 @@ def render_trace_tree(root: dict[str, Any]) -> str:
             return f"[{res}] {label} | value={_format_val(node['record'])}"
         return f"[{res}] {label}"
 
-    lines: list[str] = [fmt_line(root)]
-
-    def walk(children: list[dict[str, Any]], prefix: str) -> None:
-        total = len(children)
-        for idx, child in enumerate(children):
-            is_last = idx == total - 1
-            branch = "└── " if is_last else "├── "
-            lines.append(f"{prefix}{branch}{fmt_line(child)}")
-            sub = child.get("children") or []
-            if sub:
-                walk(sub, prefix + ("    " if is_last else "│   "))
-
-    walk(root.get("children") or [], "")
-    return "\n".join(lines)
+    return _render_tree(root, fmt_line)

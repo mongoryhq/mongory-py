@@ -65,6 +65,8 @@ def _copy_tree(value: Any) -> Any:
         return {k: _copy_tree(v) for k, v in value.items()}
     if isinstance(value, list):
         return [_copy_tree(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_copy_tree(v) for v in value)
     return value
 
 
@@ -110,11 +112,11 @@ class Matcher:
 
     def match(self, record: Any) -> bool:
         """Return True if `record` satisfies the compiled query condition."""
-        return bool(self._c_matcher.match(record))
+        return self._c_matcher.match(record)
 
     def __call__(self, record: Any) -> bool:
         """Callable alias for `match(record)` (usable directly with built-in `filter(matcher, records)`)."""
-        return bool(self._c_matcher.match(record))
+        return self._c_matcher.match(record)
 
     def filter(self, records: Iterable[T], *, limit: int | None = None) -> Iterator[T]:
         """Lazily yield matching records from `records` (up to `limit` when specified)."""
