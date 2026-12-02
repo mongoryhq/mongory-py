@@ -51,4 +51,28 @@ Each case compares:
 - **vs Hand-Written Python (`plain_fast`)**: `mongory` stays roughly **on par to ~1.7x faster** on structural/numeric filters (`regex` alone is slower because the C adapter delegates back to Python's `re` engine), while providing reusable JSON rules and `explain`/`trace` debugging.
 - **vs Semantics-Equivalent Pure Python (`plain_safe`)**: `mongory` is **1.25x-2.82x faster** across every case.
 
+## Code Footprint & Runtime Memory
+
+Measured on Apple M3 (`macOS arm64`, CPython `3.14.5`). Because `mongory` stores compiled ASTs and O(1) hash tables in native C `malloc` arenas outside `tracemalloc`, measurements combine Python `tracemalloc`, macOS `malloc_zone_statistics`, and `ru_maxrss`:
+
+### 1. Code Size & Import Overhead (Median of 3 Subprocesses)
+
+| Library | Production Source | Native Binary / Deps | Import RSS Delta | Native `malloc` / `tracemalloc` |
+|---|---|---|---:|---:|
+| **`mongory`** (`0.2.1`) | `1,951` LOC binding (10 files) + `7,277` LOC embedded `mongory-core` C99 | `_mongory_ext.*.so` **`135.5 KB`**, **0 runtime deps** | `+2.9 MiB` | `+1,504.5 KiB` / `+1,651.8 KiB` |
+| `mongoquery` (`1.4.3`) | `327` LOC (1 `.py` file) | Pure Python, depends on `six` | `+0.2 MiB` | `+82.0 KiB` / `+215.5 KiB` |
+
+### 2. Compiled Matcher Retained Memory (`1,000` instances retained)
+
+| Query | `mongory` (`malloc_zone_statistics` / `tracemalloc`) | `mongoquery` (`malloc_zone_statistics` / `tracemalloc`) |
+|---|---:|---:|
+| `simple` (`age >= 18`) | `5,646 B` (`1,171 B` Python wrapper) | `64 B` / `92 B` (stores raw `dict` ref, uncompiled) |
+| `nested_and` (3 conditions, dot-path) | `9,740 B` (`1,210 B` Python wrapper) | `56 B` / `89 B` |
+| `large_in_500` (500-item `$in`) | `142,317 B` (`9,457 B` wrapper; pre-built C hash table) | `57 B` / `89 B` |
+
+### 3. Match-Time Memory (`10,000` monomorphic records) & Trade-Offs
+
+- **Match-Time Peak**: `mongory` holds Python heap peak to **`0.5 KiB`** across structural/hash queries (`1.6 KiB` on `regex` due to Python `re` callback) with **zero native C heap leaks**. `mongoquery` shows a **`2.3–3.7 KiB`** Python peak because CPython reference counting frees per-record generator/list temporaries immediately, shifting the cost into 9x–2,300x higher CPU latency.
+- **Architectural Trade-Off**: Each compiled `mongory.Matcher` reserves an independent C arena + scratch pool (`~5.6 KB` for a simple rule). Caching hundreds or thousands of rules stays within a few MB, while caching hundreds of thousands of tiny rules trades C heap for compilation reuse and fast evaluation.
+
 > For cross-language benchmarks (`mongory-go`, `mongory-js`, `mongory-rb`), see [Mongory Central](https://mongoryhq.github.io/mongory-central/#benchmarks).
