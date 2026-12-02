@@ -40,6 +40,7 @@ Links: [GitHub](https://github.com/mongoryhq/mongory-py) · [Interactive Playgro
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any, TypeVar
 
@@ -104,6 +105,9 @@ class Matcher:
         normalized = ctx.normalize_root(condition)
         self._context = ctx
         self._c_matcher = _CMatcher(normalized, ctx)
+
+    def __sizeof__(self) -> int:
+        return super().__sizeof__() + sys.getsizeof(self._c_matcher)
 
     @property
     def condition(self) -> dict[str, Any]:

@@ -452,6 +452,42 @@ class TestMongoryPythonAPI(unittest.TestCase):
         cond_copy["x"]["$noop"][0]["a"].append(2)
         self.assertEqual(m_tuple.condition["x"]["$noop"], ({"a": [1]},))
 
+    def test_sizeof_and_tracemalloc_account_for_native_pools(self) -> None:
+        import gc
+        import sys
+        import tracemalloc
+
+        simple = mongory.compile({"age": {"$gte": 18}})
+        large_in = mongory.compile({"name": {"$in": [f"item-{i}" for i in range(500)]}})
+        self.assertGreaterEqual(sys.getsizeof(simple), 4096)
+        self.assertGreater(sys.getsizeof(large_in), 20_000)
+
+        was_tracing = tracemalloc.is_tracing()
+        if not was_tracing:
+            tracemalloc.start()
+        try:
+            gc.collect()
+            cur0, _ = tracemalloc.get_traced_memory()
+            retained = [mongory.compile({"age": {"$gte": 18}}) for _ in range(50)]
+            gc.collect()
+            cur1, _ = tracemalloc.get_traced_memory()
+            self.assertGreater((cur1 - cur0) / len(retained), 4000)
+
+            cond_large = {"name": {"$in": [f"item-{i}" for i in range(500)]}}
+            gc.collect()
+            cur2, _ = tracemalloc.get_traced_memory()
+            retained_large = [mongory.compile(cond_large) for _ in range(20)]
+            gc.collect()
+            cur3, _ = tracemalloc.get_traced_memory()
+            self.assertGreater((cur3 - cur2) / len(retained_large), 80_000)
+
+            del retained
+            del retained_large
+            gc.collect()
+        finally:
+            if not was_tracing:
+                tracemalloc.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

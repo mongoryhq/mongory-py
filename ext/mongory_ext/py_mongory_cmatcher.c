@@ -451,10 +451,29 @@ static PyObject *CMatcher_condition(py_mongory_matcher_t *self, void *Py_UNUSED(
   return self->raw_condition;
 }
 
+static PyObject *CMatcher_sizeof(py_mongory_matcher_t *self, PyObject *Py_UNUSED(ignored)) {
+  size_t total = sizeof(py_mongory_matcher_t);
+  if (self->lock) {
+    py_matcher_lock(self);
+  }
+  if (self->pool) {
+    total += sizeof(py_mongory_memory_pool_t) + mongory_memory_pool_total_bytes(&self->pool->base);
+  }
+  for (py_mongory_memory_pool_t *s = self->scratch_free_list; s != NULL; s = s->next_scratch) {
+    total += sizeof(py_mongory_memory_pool_t) + mongory_memory_pool_total_bytes(&s->base);
+  }
+  if (self->lock) {
+    py_matcher_unlock(self);
+  }
+  return PyLong_FromSize_t(total);
+}
+
 static PyMethodDef CMatcher_methods[] = {
   {"match", (PyCFunction)CMatcher_match, METH_O, "Evaluate record against compiled matcher."},
   {"explain_tree", (PyCFunction)CMatcher_explain_tree, METH_NOARGS, "Return structured explain tree dict."},
   {"trace_tree", (PyCFunction)CMatcher_trace_tree, METH_O, "Evaluate record and return structured trace tree dict."},
+  {"__sizeof__", (PyCFunction)CMatcher_sizeof, METH_NOARGS,
+   "Return size of CMatcher including native C pools in bytes."},
   {NULL, NULL, 0, NULL}
 };
 

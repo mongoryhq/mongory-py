@@ -141,24 +141,34 @@ bool py_frame_finish(py_call_frame *frame, mongory_memory_pool *pool, PyObject *
   return true;
 }
 
+/* Route mongory-core heap allocations through Python's raw allocator (GIL-free, OOM returns NULL)
+ * so tools like tracemalloc account for native C arenas alongside Python wrapper objects. */
+static void *py_mongory_raw_malloc(size_t size) {
+  return PyMem_RawMalloc(size);
+}
+
+static void py_mongory_raw_free(void *ptr) {
+  PyMem_RawFree(ptr);
+}
+
 py_mongory_memory_pool_t *py_mongory_memory_pool_new(py_mongory_matcher_t *owner) {
-  py_mongory_memory_pool_t *pool = (py_mongory_memory_pool_t *)malloc(sizeof(py_mongory_memory_pool_t));
+  py_mongory_memory_pool_t *pool = (py_mongory_memory_pool_t *)PyMem_RawMalloc(sizeof(py_mongory_memory_pool_t));
   if (!pool) {
     return NULL;
   }
   mongory_memory_pool *base = mongory_memory_pool_new();
   if (!base) {
-    free(pool);
+    PyMem_RawFree(pool);
     return NULL;
   }
   PyObject *refs = PyList_New(0);
   if (!refs) {
     base->free(base);
-    free(pool);
+    PyMem_RawFree(pool);
     return NULL;
   }
   memcpy(&pool->base, base, sizeof(mongory_memory_pool));
-  free(base);
+  PyMem_RawFree(base);
   pool->owner = owner;
   pool->next_scratch = NULL;
   pool->scratch_refs = refs;
@@ -202,6 +212,8 @@ PyMODINIT_FUNC PyInit__mongory_ext(void) {
     return NULL;
   }
 
+  mongory_global_malloc_set(py_mongory_raw_malloc);
+  mongory_global_free_set(py_mongory_raw_free);
   mongory_init();
   py_mongory_register_adapters();
 
