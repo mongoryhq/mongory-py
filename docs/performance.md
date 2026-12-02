@@ -75,4 +75,4 @@ Measured on Apple M3 (`macOS arm64`, CPython `3.14.5`). Because `mongory` stores
 - **Match-Time Peak**: `mongory` holds Python heap peak to **`0.5 KiB`** across structural/hash queries (`1.6 KiB` on `regex` due to Python `re` callback) with **zero native C heap leaks**. `mongoquery` shows a **`2.3–3.7 KiB`** Python peak because CPython reference counting frees per-record generator/list temporaries immediately, shifting the cost into 9x–2,300x higher CPU latency.
 - **Architectural Trade-Off**: Each compiled `mongory.Matcher` reserves an independent C arena + scratch pool (`~5.6 KB` for a simple rule). Caching hundreds or thousands of rules stays within a few MB, while caching hundreds of thousands of tiny rules trades C heap for compilation reuse and fast evaluation.
 
-> For cross-language benchmarks (`mongory-go`, `mongory-js`, `mongory-rb`), see [Mongory Central](https://mongoryhq.github.io/mongory-central/#benchmarks).
+> For cross-language benchmarks (`mongory-go`, `mongory-js`, `mongory-rb`), see [Mongory Central](https://mongoryhq.github.io/mongory-central/?ref=mongory-py-perf#benchmarks).

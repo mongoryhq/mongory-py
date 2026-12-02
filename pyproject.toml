@@ -36,7 +36,7 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://mongoryhq.github.io/mongory-central/"
+Homepage = "https://mongoryhq.github.io/mongory-central/?ref=pypi"
 Repository = "https://github.com/mongoryhq/mongory-py"
 Issues = "https://github.com/mongoryhq/mongory-py/issues"
 

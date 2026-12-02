@@ -35,7 +35,7 @@ ok, trace = matcher.trace(users[0])       # PASS / FAIL / SKIP tree
 - `Matcher` — Compiled matcher with `.match()`, `.filter()`, `.filter_list()`, `.find_one()`, `.any()`, `.count()`, `.explain()`, `.trace()`, `.explain_tree()`, and `.trace_tree()`.
 - `mongory.op` — Typo-free operator constants (`op.GTE`, `op.IN`, `op.OR`, `op.ELEM_MATCH`, ...).
 
-Links: [GitHub](https://github.com/mongoryhq/mongory-py) · [Interactive Playground](https://mongoryhq.github.io/mongory-central/) · [Performance Benchmarks](https://github.com/mongoryhq/mongory-py/blob/main/docs/performance.md)
+Links: [GitHub](https://github.com/mongoryhq/mongory-py) · [Interactive Playground](https://mongoryhq.github.io/mongory-central/?ref=mongory-py-docs) · [Performance Benchmarks](https://github.com/mongoryhq/mongory-py/blob/main/docs/performance.md)
 """
 
 from __future__ import annotations
