@@ -488,6 +488,18 @@ class TestMongoryPythonAPI(unittest.TestCase):
             if not was_tracing:
                 tracemalloc.stop()
 
+    def test_oversized_scratch_pool_is_evicted_on_release(self) -> None:
+        import sys
+
+        matcher = mongory.compile({"items": {"$elemMatch": {"id": 42}}})
+        oversized = {"items": [{"id": i + 100} for i in range(8_000)]}
+
+        self.assertFalse(matcher.match(oversized))
+        self.assertLess(sys.getsizeof(matcher), 100_000)
+
+        self.assertTrue(matcher.match({"items": [{"id": 42}]}))
+        self.assertLess(sys.getsizeof(matcher), 100_000)
+
 
 if __name__ == "__main__":
     unittest.main()

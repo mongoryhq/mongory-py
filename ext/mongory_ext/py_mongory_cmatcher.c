@@ -176,8 +176,15 @@ static py_mongory_memory_pool_t *py_scratch_acquire(py_mongory_matcher_t *self) 
   return py_mongory_memory_pool_new(self);
 }
 
+#define PY_MONGORY_SCRATCH_MAX_RETAIN_BYTES (1024u * 1024u)
+
 static void py_scratch_release(py_mongory_matcher_t *self, py_mongory_memory_pool_t *scratch) {
   if (!scratch) return;
+  if (mongory_memory_pool_total_bytes(&scratch->base) > PY_MONGORY_SCRATCH_MAX_RETAIN_BYTES) {
+    // Drop oversized outlier scratch pools rather than pinning megabytes on a long-lived CMatcher.
+    py_mongory_memory_pool_destroy(scratch);
+    return;
+  }
   py_mongory_memory_pool_reset(scratch);
   scratch->next_scratch = self->scratch_free_list;
   self->scratch_free_list = scratch;
