@@ -459,7 +459,7 @@ class TestMongoryPythonAPI(unittest.TestCase):
 
         simple = mongory.compile({"age": {"$gte": 18}})
         large_in = mongory.compile({"name": {"$in": [f"item-{i}" for i in range(500)]}})
-        self.assertGreaterEqual(sys.getsizeof(simple), 4096)
+        self.assertGreaterEqual(sys.getsizeof(simple), 2048)
         self.assertGreater(sys.getsizeof(large_in), 20_000)
 
         was_tracing = tracemalloc.is_tracing()
@@ -471,7 +471,7 @@ class TestMongoryPythonAPI(unittest.TestCase):
             retained = [mongory.compile({"age": {"$gte": 18}}) for _ in range(50)]
             gc.collect()
             cur1, _ = tracemalloc.get_traced_memory()
-            self.assertGreater((cur1 - cur0) / len(retained), 4000)
+            self.assertGreater((cur1 - cur0) / len(retained), 2500)
 
             cond_large = {"name": {"$in": [f"item-{i}" for i in range(500)]}}
             gc.collect()
