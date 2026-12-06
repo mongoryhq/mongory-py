@@ -214,7 +214,6 @@ PyMODINIT_FUNC PyInit__mongory_ext(void) {
 
   mongory_global_malloc_set(py_mongory_raw_malloc);
   mongory_global_free_set(py_mongory_raw_free);
-  mongory_init();
   py_mongory_register_adapters();
 
   PyObject *m = PyModule_Create(&mongory_ext_module);
