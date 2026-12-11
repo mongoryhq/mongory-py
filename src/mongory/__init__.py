@@ -56,7 +56,7 @@ from ._normalize import (
 )
 from ._tree import render_explain_tree, render_trace_tree
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 
 T = TypeVar("T")
 
