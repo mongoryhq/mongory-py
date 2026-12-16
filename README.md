@@ -94,12 +94,14 @@ matched, trace_str = matcher.trace({"name": "Bob", "age": 15, "active": False})
 print(matched)    # False
 print(trace_str)
 
-# Or retrieve structured dicts for logging / UIs:
+# Or retrieve unified snake_case dicts (status: "pass" | "fail" | "skip") for logging / UIs:
 plan_tree = matcher.explain_tree()
 matched, trace_tree = matcher.trace_tree({"name": "Bob", "age": 15, "active": False})
 ```
 
-## Compile-Scoped Custom Operators & Converters
+## Reusable `Engine`, Custom Operators & Converters
+
+Configure converters, custom operators, and safety budgets once on a reusable `mongory.Engine` (per-compile, with zero global mutable state):
 
 ```python
 import mongory
@@ -123,24 +125,31 @@ def compile_money_gte(target: Money):
     )
 
 
-matcher = mongory.compile(
-    {"price": {"$moneyGte": Money("USD", 100)}, "tags": {op.IN: ["vip"]}},
+engine = mongory.Engine(
     converters={set: sorted},
     operators={"$moneyGte": compile_money_gte},
+    max_depth=32,
+    max_nodes=1024,
 )
 
+matcher = engine.compile(
+    {"price": {"$moneyGte": Money("USD", 100)}, "tags": {op.IN: ["vip"]}}
+)
 print(matcher.match({"price": Money("USD", 150), "tags": {"vip", "new"}}))  # True
 ```
 
-## Development, Conformance & Benchmarks
+`dict`, `Mapping`, `@dataclass`, and Pydantic v2 models (`model_dump()`) work out of the box; `NamedTuple`, `IntEnum`, `StrEnum`, and custom classes can be mapped symmetrically via `converters`.
+
+## Guides, Development & Benchmarks
+
+- [API Guide](docs/guide.md) — `Engine`, `Matcher` methods, `dataclass`/Pydantic/`converters`, custom `operators`, unified `explain_tree` / `trace_tree` schema, and exceptions
+- [Performance & Benchmarks](docs/performance.md) — full monomorphic & polymorphic tables vs `mongoquery` and plain Python
 
 ```bash
 python3 scripts/build_ext.py
 MONGORY_SPEC_DIR=../mongory-spec python3 -m unittest discover -s tests -v
 python3 scripts/bench.py
 ```
-
-See [docs/performance.md](docs/performance.md) for full benchmark tables and reproduction instructions (including `mongoquery`).
 
 ## Security & Untrusted Input
 

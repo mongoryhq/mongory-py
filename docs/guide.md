@@ -1,0 +1,145 @@
+# mongory-py API Guide
+
+This guide covers the full public API of `mongory` (Python): `compile`, `match`, reusable `Engine` presets, `Matcher` methods, supported Python data types and `converters`, custom `operators`, unified `explain_tree` / `trace_tree` schemas, and exceptions.
+
+> Tip: Prefer `import mongory` and call `mongory.compile(...)` (rather than `from mongory import compile`) so you do not shadow Python's built-in `compile()`.
+
+## Entrypoints
+
+### `mongory.compile` & `mongory.match`
+
+```python
+import mongory
+from mongory import op
+
+# Compile once and reuse across collections / streams
+m = mongory.compile(
+    {"age": {op.GTE: 18}, "status": {op.IN: ["active", "trial"]}},
+    max_depth=32,
+    max_nodes=1024,
+)
+
+# One-shot check
+ok = mongory.match({"age": {op.GTE: 18}}, {"age": 21})
+```
+
+### Reusable `mongory.Engine`
+
+Use `mongory.Engine` to bundle `converters`, `operators`, `max_depth`, and `max_nodes` once and reuse them across many rules. Individual `engine.compile(...)` / `engine.match(...)` calls can override or extend the preset without mutating the engine:
+
+```python
+import mongory
+
+engine = mongory.Engine(
+    converters={set: sorted},
+    operators={"$even": lambda arg: (lambda val, exists: exists and isinstance(val, int) and not isinstance(val, bool) and (val % 2 == 0) == bool(arg))},
+    max_depth=32,
+    max_nodes=1024,
+)
+
+rule_a = engine.compile({"count": {"$even": True}})
+rule_b = engine.compile({"tags": {"$in": ["vip"]}}, max_nodes=256)
+matched = engine.match({"tags": {"$in": ["vip"]}}, {"tags": {"vip", "beta"}})
+```
+
+`max_depth` (default `64`) and `max_nodes` (default `4096`) are applied per-compile inside `mongory-core` without mutating process-global limits. Pass `0` to disable a limit.
+
+## `Matcher` Methods
+
+| Method / Property | Behavior |
+|---|---|
+| `matcher.match(record)` / `matcher(record)` | Returns `bool` (also works directly with built-in `filter(matcher, records)`) |
+| `matcher.filter(records, *, limit=None)` | Lazily yields matching items from any `Iterable[T]` |
+| `matcher.filter_list(records, *, limit=None)` | Eagerly returns `list[T]` (optional `limit`) |
+| `matcher.find_one(records)` | Returns first matching item or `None` |
+| `matcher.any(records)` | Returns `True` on the first match |
+| `matcher.count(records)` | Counts matching items |
+| `matcher.condition` | Normalized condition `dict` |
+| `matcher.explain()` | Formatted cost-sorted execution plan `str` |
+| `matcher.explain_tree()` | Structured `dict` following the unified `snake_case` schema |
+| `matcher.trace(record)` | Returns `(matched: bool, trace_text: str)` |
+| `matcher.trace_tree(record)` | Returns `(matched: bool, trace_node: dict)` |
+| `repr(matcher)` | Readable summary, e.g. `Matcher({'age': {'$gte': 18}})` |
+
+## Supported Python Data Types & `converters`
+
+Out of the box, `mongory` supports:
+- `dict` and any `collections.abc.Mapping`
+- `list`, `tuple`
+- `@dataclass` instances
+- Pydantic v2 models (via `model_dump()` duck-typing)
+- `str`, `int`, `float`, `bool`, `None` (`bool` is strictly distinct from `int`: `True != 1`, `False != 0`)
+- `re.Pattern` (precompiled regexes) in conditions; string `$regex` patterns are validated fail-fast at compile time with `re.compile`
+
+For domain objects or built-in subclasses (`NamedTuple`, `IntEnum`, `StrEnum`, `defaultdict`, `set`, `Decimal`, `UUID`, `datetime`), register `converters={Type: fn}`:
+
+```python
+from datetime import datetime
+from enum import StrEnum
+from typing import NamedTuple
+from uuid import UUID
+import mongory
+
+class Role(StrEnum):
+    ADMIN = "admin"
+    USER = "user"
+
+class Point(NamedTuple):
+    x: int
+    y: int
+
+engine = mongory.Engine(
+    converters={
+        UUID: str,
+        datetime: lambda dt: dt.timestamp(),
+        Role: str,
+        Point: lambda p: {"x": p.x, "y": p.y},
+    }
+)
+```
+
+Converters run symmetrically at both compile time and match time (including built-in subclasses such as `NamedTuple`, `IntEnum`, and `StrEnum`). Custom `operators` still receive the raw unconverted Python value.
+
+## Custom Operators
+
+Custom operator names must start with `$` and cannot override any of the 18 built-in operators or `$options` (doing so raises `InvalidOptionError`).
+
+Each compiler callable receives the raw condition argument once at compile time and returns a predicate `(value, exists) -> bool`:
+
+```python
+def compile_divisible(divisor: int):
+    if not isinstance(divisor, int) or isinstance(divisor, bool) or divisor == 0:
+        raise ValueError("$divisibleBy requires a non-zero int")
+    return lambda val, exists: (
+        exists
+        and isinstance(val, int)
+        and not isinstance(val, bool)
+        and val % divisor == 0
+    )
+
+m = mongory.compile(
+    {"score": {"$divisibleBy": 5}},
+    operators={"$divisibleBy": compile_divisible},
+)
+```
+
+## Operator Constants (`mongory.op`)
+
+`from mongory import op` provides constants for all 18 operators plus `$options`:
+`EQ`, `NE`, `GT`, `GTE`, `LT`, `LTE`, `IN`, `NIN`, `EXISTS`, `PRESENT`, `AND`, `OR`, `NOR`, `NOT`, `ELEM_MATCH`, `EVERY`, `SIZE`, `REGEX`, `OPTIONS`.
+
+## Explain & Trace Schema
+
+`explain_tree()` and `trace_tree(record)` return JSON-serializable `dict` trees following the cross-language [`mongory-spec` schema](https://github.com/mongoryhq/mongory-spec/blob/main/docs/explain-trace-schema.md) in `snake_case`:
+
+- **Explain fields**: `kind`, `label`, `priority`, `children`, plus optional `order`, `operator`, `field`
+- **Trace fields**: all explain fields plus `status` (`"pass"` | `"fail"` | `"skip"`), and optional `exists`, `value`, `value_text`, `detail`
+
+## Exceptions
+
+| Exception | Base | When Raised |
+|---|---|---|
+| `MongoryError` | `Exception` | Base class for all library errors |
+| `InvalidConditionError` | `MongoryError, ValueError` | Unknown `$` operator, invalid argument, invalid `$regex` / `$options` syntax |
+| `LimitExceededError` | `InvalidConditionError` | Condition exceeds `max_depth` or `max_nodes` |
+| `InvalidOptionError` | `MongoryError, ValueError` | Invalid `converters`, `operators` (e.g. built-in override), or limit option |
