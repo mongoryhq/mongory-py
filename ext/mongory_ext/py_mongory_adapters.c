@@ -132,7 +132,7 @@ static char *py_mongory_regex_stringify_adapter(mongory_memory_pool *pool, mongo
  * Custom Matcher Adapters
  * ============================================================================ */
 
-static bool py_mongory_custom_matcher_lookup(char *key, void *extern_ctx) {
+static bool py_mongory_custom_matcher_lookup(const char *key, void *extern_ctx) {
   PyObject *context = (PyObject *)extern_ctx;
   if (!context || context == Py_None || py_callback_aborted()) {
     return false;
@@ -151,7 +151,7 @@ static bool py_mongory_custom_matcher_lookup(char *key, void *extern_ctx) {
   return truth == 1;
 }
 
-static mongory_matcher_custom_context *py_mongory_custom_matcher_build(char *key, mongory_value *condition, void *ctx) {
+static mongory_matcher_custom_context *py_mongory_custom_matcher_build(const char *key, mongory_value *condition, void *ctx) {
   if (!condition || !condition->pool || !ctx) {
     return NULL;
   }

@@ -25,7 +25,7 @@ ok = mongory.match({"age": {op.GTE: 18}}, {"age": 21})
 
 ### Reusable `mongory.Engine`
 
-Use `mongory.Engine` to bundle `converters`, `operators`, `max_depth`, and `max_nodes` once and reuse them across many rules. Individual `engine.compile(...)` / `engine.match(...)` calls can override or extend the preset without mutating the engine:
+Use `mongory.Engine` to bundle `converters`, `fields`, `field_resolvers`, `operators`, `max_depth`, and `max_nodes` once and reuse them across many rules. Individual `engine.compile(...)` / `engine.match(...)` calls can override or extend the preset without mutating the engine:
 
 ```python
 import mongory
@@ -99,6 +99,33 @@ engine = mongory.Engine(
 ```
 
 Converters run symmetrically at both compile time and match time (including built-in subclasses such as `NamedTuple`, `IntEnum`, and `StrEnum`). Custom `operators` still receive the raw unconverted Python value.
+
+## Virtual Fields (`fields`) & Dynamic Field Resolvers (`field_resolvers`)
+
+To query derived attributes or ORM/domain objects lazily without converting the whole object into a `dict`, pass `fields`, `field_resolvers`, or both (using `mongory.MISSING` to signal an absent field):
+
+```python
+import mongory
+
+engine = mongory.Engine(
+    fields={
+        "total": lambda order: order.unit_price * order.qty,
+    },
+    field_resolvers={
+        UserModel: lambda user, key: getattr(user, key, mongory.MISSING),
+    },
+)
+
+m = engine.compile({"status": "active", "total": {"$gte": 100}})
+```
+
+Lookup precedence at match time:
+1. **`converters`** (value transformation): runs first on explicitly registered value types (`UUID`, `Decimal`, `Enum`, `NamedTuple`, etc.).
+2. **`fields`** (virtual field getters): O(1) lookup by field name; returning `mongory.MISSING` marks the field absent without falling through.
+3. **`field_resolvers`** (per-type dynamic lookup): runs lazily on matching object types without triggering `model_dump()` or full `dict` copies; returning `mongory.MISSING` falls through to the next resolver or backing mapping.
+4. **Native mapping / dataclass / Pydantic lookup**: fallback for standard fields.
+
+> Note: Pure `field_resolvers` objects (without a backing `dict`) are intended for field-path queries (such as `{"user.role": "admin"}` or `{"user": {"$present": True}}`). If you need exact whole-document `$eq` against a dict literal, register a `converters` entry to materialize the object as a `dict`.
 
 ## Custom Operators
 

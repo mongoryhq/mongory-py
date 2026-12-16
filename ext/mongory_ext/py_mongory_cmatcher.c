@@ -21,6 +21,8 @@ static int py_mongory_matcher_release(py_mongory_matcher_t *self) {
   Py_CLEAR(self->keep_alive_list);
   Py_CLEAR(self->raw_condition);
   Py_CLEAR(self->context);
+  Py_CLEAR(self->fields_dict);
+  Py_CLEAR(self->missing_sentinel);
   return 0;
 }
 
@@ -28,6 +30,8 @@ static int CMatcher_traverse(py_mongory_matcher_t *self, visitproc visit, void *
   Py_VISIT(self->keep_alive_list);
   Py_VISIT(self->raw_condition);
   Py_VISIT(self->context);
+  Py_VISIT(self->fields_dict);
+  Py_VISIT(self->missing_sentinel);
   return 0;
 }
 
@@ -165,6 +169,54 @@ err:
   return -1;
 }
 
+static int py_init_field_hooks(py_mongory_matcher_t *self, PyObject *ctx_obj) {
+  self->has_field_resolvers = false;
+  self->fields_dict = NULL;
+  self->missing_sentinel = NULL;
+  if (!ctx_obj || ctx_obj == Py_None) {
+    return 0;
+  }
+
+  PyObject *fields = PyObject_GetAttrString(ctx_obj, "fields");
+  if (fields) {
+    if (PyDict_Check(fields) && PyDict_GET_SIZE(fields) > 0) {
+      self->fields_dict = fields; /* steals reference */
+    } else {
+      Py_DECREF(fields);
+    }
+  } else if (PyErr_ExceptionMatches(PyExc_AttributeError)) {
+    PyErr_Clear();
+  } else {
+    return -1;
+  }
+
+  PyObject *resolvers = PyObject_GetAttrString(ctx_obj, "field_resolvers");
+  if (resolvers) {
+    if (PyDict_Check(resolvers) && PyDict_GET_SIZE(resolvers) > 0) {
+      self->has_field_resolvers = true;
+    }
+    Py_DECREF(resolvers);
+  } else if (PyErr_ExceptionMatches(PyExc_AttributeError)) {
+    PyErr_Clear();
+  } else {
+    return -1;
+  }
+
+  if (self->fields_dict || self->has_field_resolvers) {
+    PyObject *missing = PyObject_GetAttrString(ctx_obj, "missing");
+    if (!missing) {
+      if (PyErr_ExceptionMatches(PyExc_AttributeError)) {
+        PyErr_Clear();
+      } else {
+        return -1;
+      }
+    } else {
+      self->missing_sentinel = missing; /* steals reference */
+    }
+  }
+  return 0;
+}
+
 static int CMatcher_init(py_mongory_matcher_t *self, PyObject *args, PyObject *kwds) {
   static char *kwlist[] = {"condition", "context", NULL};
   PyObject *cond_obj = NULL;
@@ -191,6 +243,10 @@ static int CMatcher_init(py_mongory_matcher_t *self, PyObject *args, PyObject *k
     return -1;
   }
   if (py_check_converter_mask(ctx_obj, &self->has_converters, &self->conv_exact_mask) < 0) {
+    return -1;
+  }
+  if (py_init_field_hooks(self, ctx_obj) < 0) {
+    py_mongory_matcher_release(self);
     return -1;
   }
 
@@ -308,7 +364,7 @@ typedef struct {
 
 static PyObject *py_tree_value_to_py(mongory_value *val, mongory_memory_pool *pool);
 
-static bool py_tree_table_entry_cb(char *key, mongory_value *val, void *acc) {
+static bool py_tree_table_entry_cb(const char *key, mongory_value *val, void *acc) {
   py_tree_table_ctx_t *ctx = (py_tree_table_ctx_t *)acc;
   PyObject *py_val = py_tree_value_to_py(val, ctx->pool);
   if (!py_val) {

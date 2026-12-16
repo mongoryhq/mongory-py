@@ -112,11 +112,12 @@ static mongory_value *py_to_mongory_value_primitive(mongory_memory_pool *pool, P
   return NULL;
 }
 
-static PyObject *py_convert_data_obj(py_mongory_matcher_t *owner, PyObject *track_list, PyObject *obj) {
+static PyObject *py_convert_data_via(py_mongory_matcher_t *owner, PyObject *track_list, PyObject *obj,
+                                     const char *method_name) {
   if (!owner || !owner->context || owner->context == Py_None || py_callback_aborted()) {
     return NULL;
   }
-  PyObject *conv = PyObject_CallMethod(owner->context, "convert_data", "(O)", obj);
+  PyObject *conv = PyObject_CallMethod(owner->context, method_name, "(O)", obj);
   if (!conv) {
     py_capture_callback_error();
     return NULL;
@@ -132,6 +133,28 @@ static PyObject *py_convert_data_obj(py_mongory_matcher_t *owner, PyObject *trac
   }
   Py_DECREF(conv); /* Borrowed from `track_list` for the remainder of the pool lifetime */
   return conv;
+}
+
+static PyObject *py_convert_data_obj(py_mongory_matcher_t *owner, PyObject *track_list, PyObject *obj) {
+  return py_convert_data_via(owner, track_list, obj, "convert_data");
+}
+
+static int py_object_has_field_resolver(py_mongory_matcher_t *owner, PyObject *obj) {
+  if (!owner || !owner->has_field_resolvers || !owner->context || owner->context == Py_None || py_callback_aborted()) {
+    return 0;
+  }
+  PyObject *res = PyObject_CallMethod(owner->context, "has_field_resolver", "(O)", obj);
+  if (!res) {
+    py_capture_callback_error();
+    return -1;
+  }
+  int truth = PyObject_IsTrue(res);
+  Py_DECREF(res);
+  if (truth < 0) {
+    py_capture_callback_error();
+    return -1;
+  }
+  return truth;
 }
 
 static bool py_can_fast_path_before_converter(py_mongory_matcher_t *owner, PyObject *obj) {
@@ -156,9 +179,10 @@ static bool py_can_fast_path_before_converter(py_mongory_matcher_t *owner, PyObj
 static mongory_value *py_to_mongory_value_shallow_rec(mongory_memory_pool *pool, PyObject *obj, bool converted) {
   py_mongory_memory_pool_t *py_pool = (py_mongory_memory_pool_t *)pool;
   py_mongory_matcher_t *owner = py_pool ? py_pool->owner : NULL;
+  PyObject *scratch_refs = py_pool ? py_pool->scratch_refs : NULL;
 
   if (!converted && obj && !py_can_fast_path_before_converter(owner, obj)) {
-    PyObject *conv = py_convert_data_obj(owner, py_pool ? py_pool->scratch_refs : NULL, obj);
+    PyObject *conv = py_convert_data_via(owner, scratch_refs, obj, "convert_explicit");
     if (conv) {
       mongory_value *res = py_to_mongory_value_shallow_rec(pool, conv, true);
       if (res) res->origin = (void *)obj;
@@ -167,7 +191,6 @@ static mongory_value *py_to_mongory_value_shallow_rec(mongory_memory_pool *pool,
     if (py_callback_aborted()) {
       return py_wrap_unsupported(pool, obj);
     }
-    converted = true;
   }
 
   mongory_value *mg_val = py_to_mongory_value_primitive(pool, obj);
@@ -181,16 +204,36 @@ static mongory_value *py_to_mongory_value_shallow_rec(mongory_memory_pool *pool,
     return py_mongory_array_wrap(pool, obj, is_tuple);
   }
   if (PyDict_Check(obj)) {
-    return py_mongory_table_wrap(pool, obj);
+    return py_mongory_table_wrap(pool, obj, obj);
+  }
+
+  if (owner && owner->has_field_resolvers && obj) {
+    int has_resolver = py_object_has_field_resolver(owner, obj);
+    if (has_resolver < 0) {
+      return py_wrap_unsupported(pool, obj);
+    }
+    if (has_resolver == 1) {
+      return py_mongory_table_wrap(pool, NULL, obj);
+    }
   }
 
   if (!converted) {
-    PyObject *conv = py_convert_data_obj(owner, py_pool ? py_pool->scratch_refs : NULL, obj);
+    PyObject *conv = py_convert_data_via(owner, scratch_refs, obj, "convert_builtin");
     if (conv) {
+      if (PyDict_Check(conv) && owner && owner->fields_dict) {
+        return py_mongory_table_wrap(pool, conv, obj);
+      }
       mongory_value *res = py_to_mongory_value_shallow_rec(pool, conv, true);
       if (res) res->origin = (void *)obj;
       return res;
     }
+    if (py_callback_aborted()) {
+      return py_wrap_unsupported(pool, obj);
+    }
+  }
+
+  if (owner && owner->fields_dict && obj) {
+    return py_mongory_table_wrap(pool, NULL, obj);
   }
 
   mg_val = py_wrap_unsupported(pool, obj);
@@ -333,11 +376,67 @@ mongory_value *py_to_mongory_value_deep(mongory_memory_pool *pool, PyObject *obj
   return py_to_mongory_value_deep_rec(pool, obj, false);
 }
 
-static mongory_value *py_mongory_table_get(mongory_table *self, char *key) {
+static mongory_value *py_mongory_table_get(mongory_table *self, const char *key) {
   py_mongory_table_t *table = (py_mongory_table_t *)self;
-  PyObject *py_key = py_mongory_cache_fetch_key(table->owner, key);
+  py_mongory_matcher_t *owner = table->owner;
+  PyObject *py_key = py_mongory_cache_fetch_key(owner, key);
   if (!py_key) {
     PyErr_Clear();
+    return NULL;
+  }
+
+  if (owner && owner->fields_dict && table->raw_obj && !py_callback_aborted()) {
+    PyObject *getter = PyDict_GetItemWithError(owner->fields_dict, py_key);
+    if (getter) {
+      PyObject *val = PyObject_CallOneArg(getter, table->raw_obj);
+      Py_DECREF(py_key);
+      if (!val) {
+        py_capture_callback_error();
+        return NULL;
+      }
+      if (val == owner->missing_sentinel) {
+        Py_DECREF(val);
+        return NULL;
+      }
+      py_mongory_memory_pool_t *py_pool = (py_mongory_memory_pool_t *)table->base.pool;
+      if (!py_pool || !py_pool->scratch_refs || PyList_Append(py_pool->scratch_refs, val) < 0) {
+        Py_DECREF(val);
+        py_capture_callback_error();
+        return NULL;
+      }
+      Py_DECREF(val); /* Borrowed from scratch_refs for the remainder of this call */
+      return py_to_mongory_value_shallow(table->base.pool, val);
+    }
+    if (PyErr_Occurred()) {
+      py_capture_callback_error();
+      Py_DECREF(py_key);
+      return NULL;
+    }
+  }
+
+  if (owner && owner->has_field_resolvers && table->raw_obj && !py_callback_aborted()) {
+    PyObject *val = PyObject_CallMethod(owner->context, "resolve_field", "(OO)", table->raw_obj, py_key);
+    if (!val) {
+      py_capture_callback_error();
+      Py_DECREF(py_key);
+      return NULL;
+    }
+    if (val != owner->missing_sentinel) {
+      Py_DECREF(py_key);
+      py_mongory_memory_pool_t *py_pool = (py_mongory_memory_pool_t *)table->base.pool;
+      if (!py_pool || !py_pool->scratch_refs || PyList_Append(py_pool->scratch_refs, val) < 0) {
+        Py_DECREF(val);
+        py_capture_callback_error();
+        return NULL;
+      }
+      Py_DECREF(val);
+      return py_to_mongory_value_shallow(table->base.pool, val);
+    }
+    Py_DECREF(val);
+  }
+
+  if (!table->py_dict) {
+    Py_DECREF(py_key);
     return NULL;
   }
   PyObject *val = PyDict_GetItemWithError(table->py_dict, py_key);
@@ -351,6 +450,9 @@ static mongory_value *py_mongory_table_get(mongory_table *self, char *key) {
 
 static bool py_mongory_table_each(mongory_table *self, void *acc, mongory_table_each_pair_callback_func callback) {
   py_mongory_table_t *table = (py_mongory_table_t *)self;
+  if (!table->py_dict) {
+    return true;
+  }
   Py_ssize_t pos = 0;
   PyObject *key = NULL;
   PyObject *val = NULL;
@@ -375,7 +477,7 @@ static bool py_mongory_table_each(mongory_table *self, void *acc, mongory_table_
       return false;
     }
     mongory_value *mg_val = py_to_mongory_value_shallow(self->pool, val);
-    bool cont = mg_val && callback((char *)key_cstr, mg_val, acc);
+    bool cont = mg_val && callback(key_cstr, mg_val, acc);
     Py_XDECREF(tmp_str);
     Py_DECREF(val);
     Py_DECREF(key);
@@ -386,7 +488,7 @@ static bool py_mongory_table_each(mongory_table *self, void *acc, mongory_table_
   return true;
 }
 
-mongory_value *py_mongory_table_wrap(mongory_memory_pool *pool, PyObject *dict_obj) {
+mongory_value *py_mongory_table_wrap(mongory_memory_pool *pool, PyObject *dict_obj, PyObject *raw_obj) {
   py_mongory_table_t *table = MG_ALLOC_PTR(pool, py_mongory_table_t);
   if (!table) return NULL;
   py_mongory_memory_pool_t *py_pool = (py_mongory_memory_pool_t *)pool;
@@ -396,11 +498,12 @@ mongory_value *py_mongory_table_wrap(mongory_memory_pool *pool, PyObject *dict_o
   table->base.del = NULL;
   table->base.each = py_mongory_table_each;
   table->py_dict = dict_obj;
-  table->base.count = (size_t)PyDict_Size(dict_obj);
+  table->raw_obj = raw_obj ? raw_obj : dict_obj;
+  table->base.count = dict_obj ? (size_t)PyDict_Size(dict_obj) : SIZE_MAX;
   table->owner = py_pool ? py_pool->owner : NULL;
   mongory_value *mg_val = mongory_value_wrap_t(pool, &table->base);
   if (mg_val) {
-    mg_val->origin = (void *)dict_obj;
+    mg_val->origin = (void *)(raw_obj ? raw_obj : dict_obj);
     mg_val->to_str = py_mongory_value_to_cstr;
   }
   return mg_val;

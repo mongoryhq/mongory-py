@@ -621,6 +621,90 @@ class TestMongoryPythonAPI(unittest.TestCase):
         self.assertTrue(m_user.match(FakePydanticUser("Ann", 30)))
         self.assertFalse(m_user.match(FakePydanticUser("Bob", 15)))
 
+    def test_fields_and_field_resolvers_with_missing_sentinel(self) -> None:
+        from dataclasses import dataclass
+
+        @dataclass
+        class Order:
+            unit_price: int
+            qty: int
+            tag: str = "std"
+
+        class LazyModel:
+            def __init__(self, attrs: dict[str, Any]) -> None:
+                self._attrs = attrs
+                self.accessed: list[str] = []
+                self.dumped = False
+
+            def model_dump(self) -> dict[str, Any]:
+                self.dumped = True
+                return dict(self._attrs)
+
+            def get_attr(self, key: str) -> Any:
+                self.accessed.append(key)
+                return self._attrs.get(key, mongory.MISSING)
+
+        self.assertEqual(repr(mongory.MISSING), "MISSING")
+
+        # 1. Virtual fields on dicts & dataclasses (without losing regular fields)
+        m_order = mongory.compile(
+            {"total": {op.GTE: 100}, "tag": "vip"},
+            fields={"total": lambda o: o.unit_price * o.qty if isinstance(o, Order) else o["unit_price"] * o["qty"]},
+        )
+        self.assertTrue(m_order.match(Order(unit_price=30, qty=4, tag="vip")))
+        self.assertFalse(m_order.match(Order(unit_price=30, qty=2, tag="vip")))
+        self.assertTrue(m_order.match({"unit_price": 50, "qty": 2, "tag": "vip"}))
+
+        # 2. Virtual field returning MISSING explicitly hides underlying dict key
+        m_hide = mongory.compile(
+            {"secret": {op.EXISTS: False}},
+            fields={"secret": lambda _rec: mongory.MISSING},
+        )
+        self.assertTrue(m_hide.match({"secret": "top-secret"}))
+
+        # 3. field_resolvers resolve lazily without triggering eager model_dump()
+        engine = mongory.Engine(
+            field_resolvers={LazyModel: lambda obj, key: obj.get_attr(key)},
+            fields={"full_name": lambda obj: f"{obj._attrs['first']} {obj._attrs['last']}" if isinstance(obj, LazyModel) else mongory.MISSING},
+        )
+        m_lazy = engine.compile({"status": "active", "full_name": "Ann Lee"})
+        rec = LazyModel({"status": "active", "first": "Ann", "last": "Lee", "unused_huge_col": "x" * 1000})
+        self.assertTrue(m_lazy.match(rec))
+        self.assertFalse(rec.dumped)
+        self.assertEqual(rec.accessed, ["status"])
+
+        # Nested object with field_resolver + $present / $eq semantics
+        nested = LazyModel({"owner": LazyModel({"role": "admin"})})
+        self.assertTrue(engine.match({"owner.role": "admin", "owner": {op.PRESENT: True}}, nested))
+        self.assertFalse(engine.match({"owner": {op.EQ: {}}}, nested))
+        self.assertFalse(engine.match({"owner": {op.EQ: {"role": "admin"}}}, nested))
+
+        # 4. Callback exceptions inside fields / field_resolvers propagate cleanly
+        m_boom_field = mongory.compile({"x": 1}, fields={"x": lambda _r: 1 / 0})
+        with self.assertRaises(ZeroDivisionError):
+            m_boom_field.match({"x": 1})
+
+        m_boom_resolver = mongory.compile(
+            {"x": 1},
+            field_resolvers={LazyModel: lambda _r, _k: (_ for _ in ()).throw(RuntimeError("resolver boom"))},
+        )
+        with self.assertRaisesRegex(RuntimeError, "resolver boom"):
+            m_boom_resolver.match(LazyModel({"x": 1}))
+
+        # 5. Option validation rejects malformed fields / field_resolvers
+        with self.assertRaises(mongory.InvalidOptionError):
+            mongory.compile({}, fields="bad")  # type: ignore[arg-type]
+        with self.assertRaises(mongory.InvalidOptionError):
+            mongory.compile({}, fields={"": lambda _r: 1})
+        with self.assertRaises(mongory.InvalidOptionError):
+            mongory.compile({}, fields={"x": 123})  # type: ignore[dict-item]
+        with self.assertRaises(mongory.InvalidOptionError):
+            mongory.compile({}, field_resolvers="bad")  # type: ignore[arg-type]
+        with self.assertRaises(mongory.InvalidOptionError):
+            mongory.compile({}, field_resolvers={"not_a_type": lambda _r, _k: 1})  # type: ignore[dict-item]
+        with self.assertRaises(mongory.InvalidOptionError):
+            mongory.Engine(field_resolvers={LazyModel: "not_callable"})  # type: ignore[dict-item]
+
 
 if __name__ == "__main__":
     unittest.main()

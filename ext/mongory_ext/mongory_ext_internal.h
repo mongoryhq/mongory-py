@@ -46,6 +46,7 @@ struct py_mongory_matcher_t {
   int lock_depth;
   bool tracing;
   bool has_converters;
+  bool has_field_resolvers;
   uint16_t conv_exact_mask;
   mongory_matcher *matcher;
   mongory_value *condition;
@@ -55,11 +56,14 @@ struct py_mongory_matcher_t {
   PyObject *keep_alive_list; /* PyList owning matcher-lifetime PyObjects */
   PyObject *raw_condition;
   PyObject *context;
+  PyObject *fields_dict;      /* PyDict {str: callable} or NULL */
+  PyObject *missing_sentinel; /* mongory.MISSING sentinel or NULL */
 };
 
 typedef struct py_mongory_table_t {
   mongory_table base;
-  PyObject *py_dict;
+  PyObject *py_dict; /* backing dict, or NULL for pure field-hook/resolver objects */
+  PyObject *raw_obj; /* original Python object passed to fields/field_resolvers */
   py_mongory_matcher_t *owner;
 } py_mongory_table_t;
 
@@ -119,7 +123,7 @@ bool py_frame_finish(py_call_frame *frame, mongory_memory_pool *pool, PyObject *
 /* Value conversion, lazy wrappers, and key caches (py_mongory_value.c) */
 mongory_value *py_to_mongory_value_deep(mongory_memory_pool *pool, PyObject *obj);
 mongory_value *py_to_mongory_value_shallow(mongory_memory_pool *pool, PyObject *obj);
-mongory_value *py_mongory_table_wrap(mongory_memory_pool *pool, PyObject *dict_obj);
+mongory_value *py_mongory_table_wrap(mongory_memory_pool *pool, PyObject *dict_obj, PyObject *raw_obj);
 mongory_value *py_mongory_array_wrap(mongory_memory_pool *pool, PyObject *seq_obj, bool is_tuple);
 PyObject *py_mongory_value_to_py(mongory_value *val);
 

@@ -6,9 +6,15 @@ __version__: str
 DEFAULT_MAX_DEPTH: int
 DEFAULT_MAX_NODES: int
 
+class _MissingType: ...
+
+MISSING: _MissingType
+
 T = TypeVar("T")
 OperatorPredicate = Callable[[Any, bool], bool]
 OperatorCompiler = Callable[[Any], OperatorPredicate]
+FieldGetter = Callable[[Any], Any]
+FieldResolver = Callable[[Any, str], Any]
 
 class MongoryError(Exception): ...
 class InvalidConditionError(MongoryError, ValueError): ...
@@ -21,6 +27,8 @@ class Matcher:
         condition: Mapping[str, Any] | None = None,
         *,
         converters: Mapping[type, Callable[[Any], Any]] | None = None,
+        fields: Mapping[str, FieldGetter] | None = None,
+        field_resolvers: Mapping[type, FieldResolver] | None = None,
         operators: Mapping[str, OperatorCompiler] | None = None,
         max_depth: int = ...,
         max_nodes: int = ...,
@@ -46,6 +54,8 @@ class Engine:
         self,
         *,
         converters: Mapping[type, Callable[[Any], Any]] | None = None,
+        fields: Mapping[str, FieldGetter] | None = None,
+        field_resolvers: Mapping[type, FieldResolver] | None = None,
         operators: Mapping[str, OperatorCompiler] | None = None,
         max_depth: int = ...,
         max_nodes: int = ...,
@@ -56,6 +66,8 @@ class Engine:
         condition: Mapping[str, Any] | None = None,
         *,
         converters: Mapping[type, Callable[[Any], Any]] | None = None,
+        fields: Mapping[str, FieldGetter] | None = None,
+        field_resolvers: Mapping[type, FieldResolver] | None = None,
         operators: Mapping[str, OperatorCompiler] | None = None,
         max_depth: int | None = None,
         max_nodes: int | None = None,
@@ -66,6 +78,8 @@ class Engine:
         record: Any,
         *,
         converters: Mapping[type, Callable[[Any], Any]] | None = None,
+        fields: Mapping[str, FieldGetter] | None = None,
+        field_resolvers: Mapping[type, FieldResolver] | None = None,
         operators: Mapping[str, OperatorCompiler] | None = None,
         max_depth: int | None = None,
         max_nodes: int | None = None,
@@ -75,6 +89,8 @@ def compile(
     condition: Mapping[str, Any] | None = None,
     *,
     converters: Mapping[type, Callable[[Any], Any]] | None = None,
+    fields: Mapping[str, FieldGetter] | None = None,
+    field_resolvers: Mapping[type, FieldResolver] | None = None,
     operators: Mapping[str, OperatorCompiler] | None = None,
     max_depth: int = ...,
     max_nodes: int = ...,
@@ -85,6 +101,8 @@ def match(
     record: Any,
     *,
     converters: Mapping[type, Callable[[Any], Any]] | None = None,
+    fields: Mapping[str, FieldGetter] | None = None,
+    field_resolvers: Mapping[type, FieldResolver] | None = None,
     operators: Mapping[str, OperatorCompiler] | None = None,
     max_depth: int = ...,
     max_nodes: int = ...,

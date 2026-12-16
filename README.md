@@ -138,11 +138,11 @@ matcher = engine.compile(
 print(matcher.match({"price": Money("USD", 150), "tags": {"vip", "new"}}))  # True
 ```
 
-`dict`, `Mapping`, `@dataclass`, and Pydantic v2 models (`model_dump()`) work out of the box; `NamedTuple`, `IntEnum`, `StrEnum`, and custom classes can be mapped symmetrically via `converters`.
+`dict`, `Mapping`, `@dataclass`, and Pydantic v2 models (`model_dump()`) work out of the box; `NamedTuple`, `IntEnum`, `StrEnum`, and custom classes can be mapped symmetrically via `converters`, or queried lazily via `fields` / `field_resolvers` (using `mongory.MISSING`).
 
 ## Guides, Development & Benchmarks
 
-- [API Guide](docs/guide.md) — `Engine`, `Matcher` methods, `dataclass`/Pydantic/`converters`, custom `operators`, unified `explain_tree` / `trace_tree` schema, and exceptions
+- [API Guide](docs/guide.md) — `Engine`, `Matcher` methods, `dataclass`/Pydantic/`converters`, `fields`/`field_resolvers`, custom `operators`, unified `explain_tree` / `trace_tree` schema, and exceptions
 - [Performance & Benchmarks](docs/performance.md) — full monomorphic & polymorphic tables vs `mongoquery` and plain Python
 
 ```bash

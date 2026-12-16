@@ -50,7 +50,10 @@ from ._mongory_ext import InvalidConditionError, MongoryError
 from ._normalize import (
     DEFAULT_MAX_DEPTH,
     DEFAULT_MAX_NODES,
+    MISSING,
     CompileContext,
+    FieldGetter,
+    FieldResolver,
     OperatorCompiler,
     OperatorPredicate,
 )
@@ -89,12 +92,16 @@ class Matcher:
         condition: Mapping[str, Any] | None = None,
         *,
         converters: Mapping[type, Callable[[Any], Any]] | None = None,
+        fields: Mapping[str, FieldGetter] | None = None,
+        field_resolvers: Mapping[type, FieldResolver] | None = None,
         operators: Mapping[str, OperatorCompiler] | None = None,
         max_depth: int = DEFAULT_MAX_DEPTH,
         max_nodes: int = DEFAULT_MAX_NODES,
     ) -> None:
         ctx = CompileContext(
             converters=converters,
+            fields=fields,
+            field_resolvers=field_resolvers,
             operators=operators,
             max_depth=max_depth,
             max_nodes=max_nodes,
@@ -193,14 +200,16 @@ class Matcher:
 
 
 class Engine:
-    """Reusable compile-scoped configuration preset (`converters`, `operators`, `max_depth`, `max_nodes`)."""
+    """Reusable compile-scoped configuration preset (`converters`, `fields`, `field_resolvers`, `operators`, limits)."""
 
-    __slots__ = ("_converters", "_operators", "_max_depth", "_max_nodes")
+    __slots__ = ("_converters", "_fields", "_field_resolvers", "_operators", "_max_depth", "_max_nodes")
 
     def __init__(
         self,
         *,
         converters: Mapping[type, Callable[[Any], Any]] | None = None,
+        fields: Mapping[str, FieldGetter] | None = None,
+        field_resolvers: Mapping[type, FieldResolver] | None = None,
         operators: Mapping[str, OperatorCompiler] | None = None,
         max_depth: int = DEFAULT_MAX_DEPTH,
         max_nodes: int = DEFAULT_MAX_NODES,
@@ -208,6 +217,8 @@ class Engine:
         # Validate eagerly at construction time so misconfigurations fail fast.
         ctx = CompileContext(
             converters=converters,
+            fields=fields,
+            field_resolvers=field_resolvers,
             operators=operators,
             max_depth=max_depth,
             max_nodes=max_nodes,
@@ -216,13 +227,16 @@ class Engine:
             limit_exceeded_error=LimitExceededError,
         )
         self._converters = dict(ctx.converters)
+        self._fields = dict(ctx.fields)
+        self._field_resolvers = dict(ctx.field_resolvers)
         self._operators = dict(ctx.operators)
         self._max_depth = ctx.max_depth
         self._max_nodes = ctx.max_nodes
 
     def __repr__(self) -> str:
         return (
-            f"Engine(converters={len(self._converters)}, operators={list(self._operators)}, "
+            f"Engine(converters={len(self._converters)}, fields={list(self._fields)}, "
+            f"field_resolvers={len(self._field_resolvers)}, operators={list(self._operators)}, "
             f"max_depth={self._max_depth}, max_nodes={self._max_nodes})"
         )
 
@@ -231,6 +245,8 @@ class Engine:
         condition: Mapping[str, Any] | None = None,
         *,
         converters: Mapping[type, Callable[[Any], Any]] | None = None,
+        fields: Mapping[str, FieldGetter] | None = None,
+        field_resolvers: Mapping[type, FieldResolver] | None = None,
         operators: Mapping[str, OperatorCompiler] | None = None,
         max_depth: int | None = None,
         max_nodes: int | None = None,
@@ -244,6 +260,22 @@ class Engine:
         else:
             merged_converters = converters  # Let CompileContext raise InvalidOptionError
 
+        merged_fields: dict[str, FieldGetter] | None
+        if fields is None:
+            merged_fields = self._fields or None
+        elif isinstance(fields, Mapping):
+            merged_fields = {**self._fields, **fields}
+        else:
+            merged_fields = fields  # Let CompileContext raise InvalidOptionError
+
+        merged_field_resolvers: dict[type, FieldResolver] | None
+        if field_resolvers is None:
+            merged_field_resolvers = self._field_resolvers or None
+        elif isinstance(field_resolvers, Mapping):
+            merged_field_resolvers = {**self._field_resolvers, **field_resolvers}
+        else:
+            merged_field_resolvers = field_resolvers  # Let CompileContext raise InvalidOptionError
+
         merged_operators: dict[str, OperatorCompiler] | None
         if operators is None:
             merged_operators = self._operators or None
@@ -255,6 +287,8 @@ class Engine:
         return Matcher(
             condition,
             converters=merged_converters,
+            fields=merged_fields,
+            field_resolvers=merged_field_resolvers,
             operators=merged_operators,
             max_depth=self._max_depth if max_depth is None else max_depth,
             max_nodes=self._max_nodes if max_nodes is None else max_nodes,
@@ -266,6 +300,8 @@ class Engine:
         record: Any,
         *,
         converters: Mapping[type, Callable[[Any], Any]] | None = None,
+        fields: Mapping[str, FieldGetter] | None = None,
+        field_resolvers: Mapping[type, FieldResolver] | None = None,
         operators: Mapping[str, OperatorCompiler] | None = None,
         max_depth: int | None = None,
         max_nodes: int | None = None,
@@ -274,6 +310,8 @@ class Engine:
         return self.compile(
             condition,
             converters=converters,
+            fields=fields,
+            field_resolvers=field_resolvers,
             operators=operators,
             max_depth=max_depth,
             max_nodes=max_nodes,
@@ -284,6 +322,8 @@ def compile(
     condition: Mapping[str, Any] | None = None,
     *,
     converters: Mapping[type, Callable[[Any], Any]] | None = None,
+    fields: Mapping[str, FieldGetter] | None = None,
+    field_resolvers: Mapping[type, FieldResolver] | None = None,
     operators: Mapping[str, OperatorCompiler] | None = None,
     max_depth: int = DEFAULT_MAX_DEPTH,
     max_nodes: int = DEFAULT_MAX_NODES,
@@ -292,6 +332,8 @@ def compile(
     return Matcher(
         condition,
         converters=converters,
+        fields=fields,
+        field_resolvers=field_resolvers,
         operators=operators,
         max_depth=max_depth,
         max_nodes=max_nodes,
@@ -303,6 +345,8 @@ def match(
     record: Any,
     *,
     converters: Mapping[type, Callable[[Any], Any]] | None = None,
+    fields: Mapping[str, FieldGetter] | None = None,
+    field_resolvers: Mapping[type, FieldResolver] | None = None,
     operators: Mapping[str, OperatorCompiler] | None = None,
     max_depth: int = DEFAULT_MAX_DEPTH,
     max_nodes: int = DEFAULT_MAX_NODES,
@@ -311,6 +355,8 @@ def match(
     return compile(
         condition,
         converters=converters,
+        fields=fields,
+        field_resolvers=field_resolvers,
         operators=operators,
         max_depth=max_depth,
         max_nodes=max_nodes,
@@ -321,12 +367,15 @@ __all__ = [
     "__version__",
     "DEFAULT_MAX_DEPTH",
     "DEFAULT_MAX_NODES",
+    "MISSING",
     "MongoryError",
     "InvalidConditionError",
     "InvalidOptionError",
     "LimitExceededError",
     "OperatorPredicate",
     "OperatorCompiler",
+    "FieldGetter",
+    "FieldResolver",
     "Engine",
     "Matcher",
     "compile",

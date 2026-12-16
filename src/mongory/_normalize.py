@@ -21,6 +21,20 @@ DEFAULT_MAX_NODES = 4096
 
 OperatorPredicate = Callable[[Any, bool], bool]
 OperatorCompiler = Callable[[Any], OperatorPredicate]
+FieldGetter = Callable[[Any], Any]
+FieldResolver = Callable[[Any, str], Any]
+
+
+class _MissingType:
+    """Sentinel returned by custom field getters or resolvers to signal an absent field."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "MISSING"
+
+
+MISSING = _MissingType()
 
 # Operators whose operand is a data literal (compared against records), not a nested condition.
 _LITERAL_OPERATORS = frozenset({"$eq", "$ne", "$in", "$nin"})
@@ -83,6 +97,8 @@ class CompileContext:
         self,
         *,
         converters: Mapping[type, Callable[[Any], Any]] | None = None,
+        fields: Mapping[str, FieldGetter] | None = None,
+        field_resolvers: Mapping[type, FieldResolver] | None = None,
         operators: Mapping[str, OperatorCompiler] | None = None,
         max_depth: int = DEFAULT_MAX_DEPTH,
         max_nodes: int = DEFAULT_MAX_NODES,
@@ -104,6 +120,24 @@ class CompileContext:
                     raise invalid_option_error("converters entries must be (type, callable)")
                 self.converters[typ] = fn
 
+        self.fields: dict[str, FieldGetter] = {}
+        if fields is not None:
+            if not isinstance(fields, Mapping):
+                raise invalid_option_error("fields must be a mapping of {str: callable}")
+            for name, getter in fields.items():
+                if not isinstance(name, str) or not name or not callable(getter):
+                    raise invalid_option_error(f"Invalid custom field registration: {name!r}")
+                self.fields[name] = getter
+
+        self.field_resolvers: dict[type, FieldResolver] = {}
+        if field_resolvers is not None:
+            if not isinstance(field_resolvers, Mapping):
+                raise invalid_option_error("field_resolvers must be a mapping of {type: callable}")
+            for typ, resolver in field_resolvers.items():
+                if not isinstance(typ, type) or not callable(resolver):
+                    raise invalid_option_error("field_resolvers entries must be (type, callable)")
+                self.field_resolvers[typ] = resolver
+
         self.operators: dict[str, OperatorCompiler] = {}
         if operators is not None:
             if not isinstance(operators, Mapping):
@@ -115,6 +149,7 @@ class CompileContext:
                     raise invalid_option_error(f"Cannot override built-in operator: {name!r}")
                 self.operators[name] = compiler
 
+        self.missing = MISSING
         self.max_depth = max_depth
         self.max_nodes = max_nodes
         self._invalid_condition_error = invalid_condition_error
@@ -123,15 +158,24 @@ class CompileContext:
     def has_operator(self, key: str) -> bool:
         return key in self.operators
 
-    def build_operator(self, key: str, raw_arg: Any) -> tuple[str, OperatorPredicate]:
-        compiler = self.operators[key]
-        pred = compiler(raw_arg)
-        if not callable(pred):
-            raise self._invalid_condition_error(f"Custom operator {key} compiler must return a callable")
-        return (key, pred)
+    def has_field_resolver(self, obj: Any) -> bool:
+        for typ in self.field_resolvers:
+            if isinstance(obj, typ):
+                return True
+        return False
 
-    def convert_data(self, value: Any) -> Any:
-        value = self._apply_converter(value)
+    def resolve_field(self, obj: Any, key: str) -> Any:
+        for typ, resolver in self.field_resolvers.items():
+            if isinstance(obj, typ):
+                val = resolver(obj, key)
+                if val is not MISSING:
+                    return val
+        return MISSING
+
+    def convert_explicit(self, value: Any) -> Any:
+        return self._apply_converter(value)
+
+    def convert_builtin(self, value: Any) -> Any:
         if dataclasses.is_dataclass(value) and not isinstance(value, type):
             return {f.name: getattr(value, f.name) for f in dataclasses.fields(value)}
         if not isinstance(value, type):
@@ -145,6 +189,16 @@ class CompileContext:
         if isinstance(value, Sequence) and not isinstance(value, (list, tuple, str, bytes, bytearray)):
             return list(value)
         return value
+
+    def build_operator(self, key: str, raw_arg: Any) -> tuple[str, OperatorPredicate]:
+        compiler = self.operators[key]
+        pred = compiler(raw_arg)
+        if not callable(pred):
+            raise self._invalid_condition_error(f"Custom operator {key} compiler must return a callable")
+        return (key, pred)
+
+    def convert_data(self, value: Any) -> Any:
+        return self.convert_builtin(self._apply_converter(value))
 
     def normalize_root(self, condition: Any) -> dict[str, Any]:
         if condition is None:
