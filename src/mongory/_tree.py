@@ -15,13 +15,10 @@ def _format_val(val: Any) -> str:
 
 
 def _format_node_label(node: dict[str, Any]) -> str:
-    name = node.get("name", "")
-    if name == "Field" and "field" in node:
-        return f"Field({_format_val(node['field'])})"
-    if name in ("And", "Or", "Nor", "Not", "ElemMatch", "Every"):
-        return name
-    cond = node.get("condition")
-    return f"{name}({_format_val(cond)})"
+    label = node.get("label")
+    if isinstance(label, str) and label:
+        return label
+    return str(node.get("kind", ""))
 
 
 def _render_tree(root: dict[str, Any], fmt_node: Callable[[dict[str, Any]], str]) -> str:
@@ -47,10 +44,14 @@ def render_explain_tree(root: dict[str, Any]) -> str:
 
 def render_trace_tree(root: dict[str, Any]) -> str:
     def fmt_line(node: dict[str, Any]) -> str:
-        res = str(node.get("result", "skip")).upper()
+        status = str(node.get("status", "skip")).upper()
         label = _format_node_label(node)
-        if "record" in node and res != "SKIP":
-            return f"[{res}] {label} | value={_format_val(node['record'])}"
-        return f"[{res}] {label}"
+        if status == "SKIP":
+            return f"[SKIP] {label}"
+        if "value_text" in node:
+            return f"[{status}] {label} | value={node['value_text']}"
+        if "value" in node:
+            return f"[{status}] {label} | value={_format_val(node['value'])}"
+        return f"[{status}] {label}"
 
     return _render_tree(root, fmt_line)

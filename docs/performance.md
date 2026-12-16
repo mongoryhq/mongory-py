@@ -53,7 +53,7 @@ Each case compares:
 
 ## Code Footprint & Runtime Memory
 
-Measured on Apple M3 (`macOS arm64`, CPython `3.14.5`). Because `mongory` stores compiled ASTs and O(1) hash tables in native C `malloc` arenas outside `tracemalloc`, measurements combine Python `tracemalloc`, macOS `malloc_zone_statistics`, and `ru_maxrss`:
+Measured on Apple M3 (`macOS arm64`, CPython `3.14.5`). Since `0.3.1`, `mongory` routes native C arena allocations through `PyMem_RawMalloc` so Python's `tracemalloc` accounts for them directly; measurements below were captured on `0.2.1` combining Python `tracemalloc`, macOS `malloc_zone_statistics`, and `ru_maxrss`:
 
 ### 1. Code Size & Import Overhead (Median of 3 Subprocesses)
 

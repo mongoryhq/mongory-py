@@ -106,6 +106,9 @@ class Matcher:
         self._context = ctx
         self._c_matcher = _CMatcher(normalized, ctx)
 
+    def __repr__(self) -> str:
+        return f"Matcher({self._c_matcher.condition!r})"
+
     def __sizeof__(self) -> int:
         return super().__sizeof__() + sys.getsizeof(self._c_matcher)
 
@@ -178,15 +181,103 @@ class Matcher:
         return render_explain_tree(self._c_matcher.explain_tree())
 
     def trace_tree(self, record: Any) -> tuple[bool, dict[str, Any]]:
-        """Evaluate `record` and return `(matched, trace_tree_dict)` with PASS/FAIL/SKIP nodes."""
+        """Evaluate `record` and return `(matched, trace_tree_dict)` with pass/fail/skip nodes."""
         tree = self._c_matcher.trace_tree(record)
-        matched = tree.get("result") == "pass"
+        matched = tree.get("status") == "pass"
         return (matched, tree)
 
     def trace(self, record: Any) -> tuple[bool, str]:
         """Evaluate `record` and return `(matched, human_readable_trace_str)`."""
         matched, tree = self.trace_tree(record)
         return (matched, render_trace_tree(tree))
+
+
+class Engine:
+    """Reusable compile-scoped configuration preset (`converters`, `operators`, `max_depth`, `max_nodes`)."""
+
+    __slots__ = ("_converters", "_operators", "_max_depth", "_max_nodes")
+
+    def __init__(
+        self,
+        *,
+        converters: Mapping[type, Callable[[Any], Any]] | None = None,
+        operators: Mapping[str, OperatorCompiler] | None = None,
+        max_depth: int = DEFAULT_MAX_DEPTH,
+        max_nodes: int = DEFAULT_MAX_NODES,
+    ) -> None:
+        # Validate eagerly at construction time so misconfigurations fail fast.
+        ctx = CompileContext(
+            converters=converters,
+            operators=operators,
+            max_depth=max_depth,
+            max_nodes=max_nodes,
+            invalid_option_error=InvalidOptionError,
+            invalid_condition_error=InvalidConditionError,
+            limit_exceeded_error=LimitExceededError,
+        )
+        self._converters = dict(ctx.converters)
+        self._operators = dict(ctx.operators)
+        self._max_depth = ctx.max_depth
+        self._max_nodes = ctx.max_nodes
+
+    def __repr__(self) -> str:
+        return (
+            f"Engine(converters={len(self._converters)}, operators={list(self._operators)}, "
+            f"max_depth={self._max_depth}, max_nodes={self._max_nodes})"
+        )
+
+    def compile(
+        self,
+        condition: Mapping[str, Any] | None = None,
+        *,
+        converters: Mapping[type, Callable[[Any], Any]] | None = None,
+        operators: Mapping[str, OperatorCompiler] | None = None,
+        max_depth: int | None = None,
+        max_nodes: int | None = None,
+    ) -> Matcher:
+        """Compile `condition` using this engine's defaults merged with any per-call overrides."""
+        merged_converters: dict[type, Callable[[Any], Any]] | None
+        if converters is None:
+            merged_converters = self._converters or None
+        elif isinstance(converters, Mapping):
+            merged_converters = {**self._converters, **converters}
+        else:
+            merged_converters = converters  # Let CompileContext raise InvalidOptionError
+
+        merged_operators: dict[str, OperatorCompiler] | None
+        if operators is None:
+            merged_operators = self._operators or None
+        elif isinstance(operators, Mapping):
+            merged_operators = {**self._operators, **operators}
+        else:
+            merged_operators = operators  # Let CompileContext raise InvalidOptionError
+
+        return Matcher(
+            condition,
+            converters=merged_converters,
+            operators=merged_operators,
+            max_depth=self._max_depth if max_depth is None else max_depth,
+            max_nodes=self._max_nodes if max_nodes is None else max_nodes,
+        )
+
+    def match(
+        self,
+        condition: Mapping[str, Any] | None,
+        record: Any,
+        *,
+        converters: Mapping[type, Callable[[Any], Any]] | None = None,
+        operators: Mapping[str, OperatorCompiler] | None = None,
+        max_depth: int | None = None,
+        max_nodes: int | None = None,
+    ) -> bool:
+        """One-shot compile and evaluate `record` using this engine's configuration."""
+        return self.compile(
+            condition,
+            converters=converters,
+            operators=operators,
+            max_depth=max_depth,
+            max_nodes=max_nodes,
+        ).match(record)
 
 
 def compile(
@@ -236,6 +327,7 @@ __all__ = [
     "LimitExceededError",
     "OperatorPredicate",
     "OperatorCompiler",
+    "Engine",
     "Matcher",
     "compile",
     "match",

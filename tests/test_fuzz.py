@@ -65,7 +65,7 @@ class TestMongoryFuzz(unittest.TestCase):
                 matched,
                 f"Iteration #{i}: match={matched} != trace_tree={traced_ok} for cond={cond!r} rec={rec!r}",
             )
-            self.assertEqual(trace_tree["result"] == "pass", matched)
+            self.assertEqual(trace_tree["status"] == "pass", matched)
 
 
 if __name__ == "__main__":

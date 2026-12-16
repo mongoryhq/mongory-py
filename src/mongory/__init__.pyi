@@ -27,6 +27,7 @@ class Matcher:
     ) -> None: ...
     @property
     def condition(self) -> dict[str, Any]: ...
+    def __repr__(self) -> str: ...
     def __sizeof__(self) -> int: ...
     def match(self, record: Any) -> bool: ...
     def __call__(self, record: Any) -> bool: ...
@@ -39,6 +40,36 @@ class Matcher:
     def explain(self) -> str: ...
     def trace_tree(self, record: Any) -> tuple[bool, dict[str, Any]]: ...
     def trace(self, record: Any) -> tuple[bool, str]: ...
+
+class Engine:
+    def __init__(
+        self,
+        *,
+        converters: Mapping[type, Callable[[Any], Any]] | None = None,
+        operators: Mapping[str, OperatorCompiler] | None = None,
+        max_depth: int = ...,
+        max_nodes: int = ...,
+    ) -> None: ...
+    def __repr__(self) -> str: ...
+    def compile(
+        self,
+        condition: Mapping[str, Any] | None = None,
+        *,
+        converters: Mapping[type, Callable[[Any], Any]] | None = None,
+        operators: Mapping[str, OperatorCompiler] | None = None,
+        max_depth: int | None = None,
+        max_nodes: int | None = None,
+    ) -> Matcher: ...
+    def match(
+        self,
+        condition: Mapping[str, Any] | None,
+        record: Any,
+        *,
+        converters: Mapping[type, Callable[[Any], Any]] | None = None,
+        operators: Mapping[str, OperatorCompiler] | None = None,
+        max_depth: int | None = None,
+        max_nodes: int | None = None,
+    ) -> bool: ...
 
 def compile(
     condition: Mapping[str, Any] | None = None,

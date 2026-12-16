@@ -1,9 +1,10 @@
 """Built-in Mongory query operator key constants (uppercase PEP 8 constants).
 
 Example:
-    from mongory import compile, op
+    import mongory
+    from mongory import op
 
-    m = compile({
+    m = mongory.compile({
         "age": {op.GTE: 18, op.LT: 65},
         op.OR: [
             {"role": {op.IN: ["admin", "editor"]}},

@@ -99,9 +99,12 @@ static char *py_mongory_regex_stringify_adapter(mongory_memory_pool *pool, mongo
     const char *cstr = PyUnicode_AsUTF8(pat_attr);
     if (cstr) {
       size_t len = strlen(cstr);
-      char *out = (char *)MG_ALLOC(pool, len + 1);
+      char *out = (char *)MG_ALLOC(pool, len + 3);
       if (out) {
-        memcpy(out, cstr, len + 1);
+        out[0] = '"';
+        memcpy(out + 1, cstr, len);
+        out[len + 1] = '"';
+        out[len + 2] = '\0';
       }
       Py_DECREF(pat_attr);
       return out;

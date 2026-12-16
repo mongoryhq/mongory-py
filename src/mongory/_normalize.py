@@ -128,13 +128,18 @@ class CompileContext:
         pred = compiler(raw_arg)
         if not callable(pred):
             raise self._invalid_condition_error(f"Custom operator {key} compiler must return a callable")
-        display_name = key[1:2].upper() + key[2:]
-        return (display_name, pred)
+        return (key, pred)
 
     def convert_data(self, value: Any) -> Any:
         value = self._apply_converter(value)
         if dataclasses.is_dataclass(value) and not isinstance(value, type):
             return {f.name: getattr(value, f.name) for f in dataclasses.fields(value)}
+        if not isinstance(value, type):
+            model_dump = getattr(value, "model_dump", None)
+            if callable(model_dump):
+                dumped = model_dump()
+                if isinstance(dumped, Mapping):
+                    return dict(dumped)
         if isinstance(value, Mapping) and not isinstance(value, dict):
             return dict(value)
         if isinstance(value, Sequence) and not isinstance(value, (list, tuple, str, bytes, bytearray)):

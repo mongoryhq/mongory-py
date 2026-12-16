@@ -46,6 +46,7 @@ class TestMongoryPythonAPI(unittest.TestCase):
         self.assertEqual(op.PRESENT, "$present")
         self.assertEqual(op.AND, "$and")
         self.assertEqual(op.OR, "$or")
+        self.assertEqual(op.NOR, "$nor")
         self.assertEqual(op.NOT, "$not")
         self.assertEqual(op.ELEM_MATCH, "$elemMatch")
         self.assertEqual(op.EVERY, "$every")
@@ -121,11 +122,11 @@ class TestMongoryPythonAPI(unittest.TestCase):
         plan_text = m.explain()
         self.assertIn("Field", plan_text)
         plan_tree = m.explain_tree()
-        self.assertEqual(plan_tree["name"], "And")
-        self.assertIsInstance(plan_tree["condition"], dict)
+        self.assertEqual(plan_tree["kind"], "and")
+        self.assertEqual(plan_tree["label"], "And")
         self.assertEqual(len(plan_tree["children"]), 3)
-        leaf_conditions = {child["field"]: child["children"][0]["condition"] for child in plan_tree["children"]}
-        self.assertEqual(leaf_conditions, {"name": "^A", "age": 18, "active": True})
+        leaf_ops = {child["field"]: child["children"][0]["operator"] for child in plan_tree["children"]}
+        self.assertEqual(leaf_ops, {"name": "$regex", "age": "$gte", "active": "$eq"})
 
         rec = {"name": "Bob", "age": 15, "active": False}
         matched, trace_text = m.trace(rec)
@@ -135,8 +136,9 @@ class TestMongoryPythonAPI(unittest.TestCase):
 
         matched2, trace_tree = m.trace_tree({"name": "Alice", "age": 25, "active": True})
         self.assertTrue(matched2)
-        self.assertEqual(trace_tree["result"], "pass")
-        self.assertEqual(trace_tree["record"], {"name": "Alice", "age": 25, "active": True})
+        self.assertEqual(trace_tree["status"], "pass")
+        self.assertTrue(trace_tree["exists"])
+        self.assertEqual(trace_tree["value"], {"name": "Alice", "age": 25, "active": True})
 
     def test_compile_scoped_converters_and_custom_operators(self) -> None:
         def compile_money_gte(target: Any):
@@ -373,14 +375,15 @@ class TestMongoryPythonAPI(unittest.TestCase):
             expected_match = m is not m_str
             before_tree = m.explain_tree()
             before_text = m.explain()
-            self.assertEqual(before_tree["children"][0]["condition"], "^a")
+            self.assertEqual(before_tree["children"][0]["label"], '$regex("^a")')
+            self.assertEqual(before_tree["children"][0]["operator"], "$regex")
             self.assertEqual(m.match({"name": "Alice"}), expected_match)
             self.assertEqual(m.explain_tree(), before_tree)
             self.assertEqual(m.explain(), before_text)
-            self.assertIn('Regex("^a")', before_text)
+            self.assertIn('$regex("^a")', before_text)
             traced_ok, trace_tree = m.trace_tree({"name": "Alice"})
             self.assertEqual(traced_ok, expected_match)
-            self.assertEqual(trace_tree["children"][0]["condition"], "^a")
+            self.assertEqual(trace_tree["children"][0]["label"], '$regex("^a")')
 
     def test_size_combined_with_custom_operator_receives_length(self) -> None:
         seen: list[tuple[Any, bool]] = []
@@ -569,6 +572,54 @@ class TestMongoryPythonAPI(unittest.TestCase):
         # even when another converter is registered.
         m_other = mongory.compile({"pt.0": 1, "color": 1}, converters={Money: lambda m: m.amount})
         self.assertTrue(m_other.match({"pt": Point(1, 2), "color": Color.RED}))
+
+    def test_engine_preset_matcher_repr_and_pydantic_duck_typing(self) -> None:
+        # Reusable Engine validates eagerly and merges per-call overrides
+        with self.assertRaises(mongory.InvalidOptionError):
+            mongory.Engine(max_depth=0)
+
+        class BoxNum:
+            def __init__(self, n: int) -> None:
+                self.n = n
+
+        engine = mongory.Engine(
+            converters={BoxNum: lambda b: b.n},
+            operators={
+                "$moneyGte": lambda target: (
+                    lambda val, exists: exists
+                    and isinstance(val, Money)
+                    and val.currency == target.currency
+                    and val.amount >= target.amount
+                )
+            },
+            max_depth=16,
+            max_nodes=64,
+        )
+        self.assertIn("Engine(", repr(engine))
+        self.assertIn("$moneyGte", repr(engine))
+
+        m = engine.compile({"price": {"$moneyGte": Money("USD", 100)}, "alt": {"$gte": 50}})
+        self.assertIn("Matcher(", repr(m))
+        self.assertTrue(m.match({"price": Money("USD", 120), "alt": BoxNum(60)}))
+        self.assertFalse(m.match({"price": Money("TWD", 120), "alt": BoxNum(60)}))
+        self.assertTrue(engine.match({"alt": 50}, {"alt": BoxNum(50)}))
+
+        # Per-call limit override
+        with self.assertRaises(mongory.LimitExceededError):
+            engine.compile({"a": {"b": {"c": 1}}}, max_depth=2)
+
+        # Duck-typed Pydantic v2 BaseModel (model_dump) works out of the box
+        class FakePydanticUser:
+            def __init__(self, name: str, age: int) -> None:
+                self.name = name
+                self.age = age
+
+            def model_dump(self) -> dict[str, Any]:
+                return {"name": self.name, "age": self.age}
+
+        m_user = mongory.compile({"name": "Ann", "age": {op.GTE: 18}})
+        self.assertTrue(m_user.match(FakePydanticUser("Ann", 30)))
+        self.assertFalse(m_user.match(FakePydanticUser("Bob", 15)))
 
 
 if __name__ == "__main__":

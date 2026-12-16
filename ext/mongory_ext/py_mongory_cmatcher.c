@@ -208,18 +208,16 @@ static int CMatcher_init(py_mongory_matcher_t *self, PyObject *args, PyObject *k
   Py_INCREF(ctx_obj);
   self->context = ctx_obj;
 
-  size_t saved_depth = mongory_max_depth_get();
-  size_t saved_nodes = mongory_max_nodes_get();
+  mongory_matcher_options opts = mongory_matcher_options_default();
+  if (has_depth) opts.max_depth = ctx_depth;
+  if (has_nodes) opts.max_nodes = ctx_nodes;
   mongory_memory_pool *pool_base = &self->pool->base;
   py_call_frame frame;
   py_frame_enter(&frame);
-  if (has_depth) mongory_max_depth_set(ctx_depth);
-  if (has_nodes) mongory_max_nodes_set(ctx_nodes);
   self->key_cache = mongory_table_new(pool_base);
   self->condition = py_to_mongory_value_deep(pool_base, cond_obj);
-  self->matcher = mongory_matcher_new(pool_base, self->condition, (void *)ctx_obj);
-  mongory_max_depth_set(saved_depth);
-  mongory_max_nodes_set(saved_nodes);
+  self->matcher = mongory_matcher_new_with_options(pool_base, self->condition, (void *)ctx_obj,
+                                                   (has_depth || has_nodes) ? &opts : NULL);
   py_frame_exit(&frame);
 
   if (py_frame_finish(&frame, pool_base, py_invalid_condition_error, "Failed to compile condition",
@@ -402,17 +400,29 @@ static PyObject *py_tree_node_to_dict(mongory_value *node_val, mongory_memory_po
   PyObject *dict = PyDict_New();
   if (!dict) return NULL;
 
-  mongory_value *name_val = node->get(node, "name");
-  if (name_val && name_val->type == MONGORY_TYPE_STRING) {
-    if (!py_dict_set_cstr(dict, "name", name_val->data.s ? name_val->data.s : "")) goto error;
+  mongory_value *kind_val = node->get(node, "kind");
+  if (kind_val && kind_val->type == MONGORY_TYPE_STRING) {
+    if (!py_dict_set_cstr(dict, "kind", kind_val->data.s ? kind_val->data.s : "")) goto error;
   }
 
-  mongory_value *cond_val = node->get(node, "condition");
-  if (!py_dict_set_owned(dict, "condition", py_tree_value_to_py(cond_val, pool))) goto error;
+  mongory_value *label_val = node->get(node, "label");
+  if (label_val && label_val->type == MONGORY_TYPE_STRING) {
+    if (!py_dict_set_cstr(dict, "label", label_val->data.s ? label_val->data.s : "")) goto error;
+  }
 
   mongory_value *prio_val = node->get(node, "priority");
   if (prio_val && prio_val->type == MONGORY_TYPE_DOUBLE) {
     if (!py_dict_set_owned(dict, "priority", PyFloat_FromDouble(prio_val->data.d))) goto error;
+  }
+
+  mongory_value *order_val = node->get(node, "order");
+  if (order_val && order_val->type == MONGORY_TYPE_INT) {
+    if (!py_dict_set_owned(dict, "order", PyLong_FromLongLong((long long)order_val->data.i))) goto error;
+  }
+
+  mongory_value *op_val = node->get(node, "operator");
+  if (op_val && op_val->type == MONGORY_TYPE_STRING && op_val->data.s) {
+    if (!py_dict_set_cstr(dict, "operator", op_val->data.s)) goto error;
   }
 
   mongory_value *field_val = node->get(node, "field");
@@ -420,14 +430,31 @@ static PyObject *py_tree_node_to_dict(mongory_value *node_val, mongory_memory_po
     if (!py_dict_set_cstr(dict, "field", field_val->data.s)) goto error;
   }
 
-  mongory_value *rec_val = node->get(node, "record");
-  if (rec_val) {
-    if (!py_dict_set_owned(dict, "record", py_tree_value_to_py(rec_val, pool))) goto error;
+  mongory_value *status_val = node->get(node, "status");
+  if (status_val && status_val->type == MONGORY_TYPE_STRING && status_val->data.s) {
+    if (!py_dict_set_cstr(dict, "status", status_val->data.s)) goto error;
   }
 
-  mongory_value *res_val = node->get(node, "result");
-  if (res_val && res_val->type == MONGORY_TYPE_STRING && res_val->data.s) {
-    if (!py_dict_set_cstr(dict, "result", res_val->data.s)) goto error;
+  mongory_value *exists_val = node->get(node, "exists");
+  if (exists_val && exists_val->type == MONGORY_TYPE_BOOL) {
+    PyObject *py_exists = exists_val->data.b ? Py_True : Py_False;
+    Py_INCREF(py_exists);
+    if (!py_dict_set_owned(dict, "exists", py_exists)) goto error;
+  }
+
+  mongory_value *val = node->get(node, "value");
+  if (val) {
+    if (!py_dict_set_owned(dict, "value", py_tree_value_to_py(val, pool))) goto error;
+  }
+
+  mongory_value *vtxt_val = node->get(node, "value_text");
+  if (vtxt_val && vtxt_val->type == MONGORY_TYPE_STRING && vtxt_val->data.s) {
+    if (!py_dict_set_cstr(dict, "value_text", vtxt_val->data.s)) goto error;
+  }
+
+  mongory_value *detail_val = node->get(node, "detail");
+  if (detail_val && detail_val->type == MONGORY_TYPE_STRING && detail_val->data.s) {
+    if (!py_dict_set_cstr(dict, "detail", detail_val->data.s)) goto error;
   }
 
   mongory_value *children_val = node->get(node, "children");

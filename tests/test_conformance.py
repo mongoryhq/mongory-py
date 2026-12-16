@@ -79,7 +79,7 @@ class TestMongorySpecConformance(unittest.TestCase):
                                 expected,
                                 f"{rec_label}: trace_tree disagreed with match()",
                             )
-                            self.assertIn(trace_tree.get("result"), ("pass", "fail"))
+                            self.assertIn(trace_tree.get("status"), ("pass", "fail"))
 
         self.assertGreaterEqual(total_suites, 100)
         self.assertGreaterEqual(total_records, 400)
