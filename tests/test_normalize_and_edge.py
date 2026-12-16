@@ -85,14 +85,16 @@ class NormalizeAndEdgeTest(unittest.TestCase):
         m_list = mongory.compile({"tags": {"$in": ["go", "py"]}})
         self.assertEqual(m_list.condition, {"tags": {"$in": ["go", "py"]}})
 
-        # int converter must skip bool (isinstance(True, int) is True) + custom Mapping/Sequence conversion
+        # int converter applies symmetrically on condition & record while skipping bool
         m_conv = mongory.compile(
-            {"flag": True, "score": 10},
-            converters={int: lambda x: x * 2},
+            {"flag": True, "score": -10},
+            converters={int: abs},
         )
-        self.assertTrue(m_conv.match(_CustomMapping({"flag": True, "score": 20})))
-        self.assertFalse(m_conv.match(_CustomMapping({"flag": True, "score": 10})))
-        self.assertFalse(m_conv.match(_CustomMapping({"flag": False, "score": 20})))
+        self.assertTrue(m_conv.match(_CustomMapping({"flag": True, "score": 10})))
+        self.assertTrue(m_conv.match(_CustomMapping({"flag": True, "score": -10})))
+        self.assertFalse(m_conv.match(_CustomMapping({"flag": True, "score": 20})))
+        self.assertFalse(m_conv.match(_CustomMapping({"flag": False, "score": 10})))
+        self.assertFalse(m_conv.match(_CustomMapping({"flag": 1, "score": 10})))
 
         m_seq = mongory.compile({"tags": "py"})
         self.assertTrue(m_seq.match(_CustomMapping({"tags": _CustomSequence(["go", "py"])})))

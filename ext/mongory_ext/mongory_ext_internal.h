@@ -25,6 +25,18 @@ struct py_mongory_memory_pool_t {
   PyObject *scratch_refs; /* PyList owning temporary PyObjects during a match/trace call */
 };
 
+enum {
+  PY_CONV_NONE = 1u << 0,
+  PY_CONV_BOOL = 1u << 1,
+  PY_CONV_INT = 1u << 2,
+  PY_CONV_FLOAT = 1u << 3,
+  PY_CONV_STR = 1u << 4,
+  PY_CONV_TUPLE = 1u << 5,
+  PY_CONV_LIST = 1u << 6,
+  PY_CONV_DICT = 1u << 7,
+  PY_CONV_REGEX = 1u << 8,
+};
+
 struct py_mongory_matcher_t {
   PyObject_HEAD
   /* Recursive per-matcher lock: core mutates shared matcher state (lazy builds, tracing) and may hold
@@ -33,6 +45,8 @@ struct py_mongory_matcher_t {
   unsigned long lock_owner;
   int lock_depth;
   bool tracing;
+  bool has_converters;
+  uint16_t conv_exact_mask;
   mongory_matcher *matcher;
   mongory_value *condition;
   py_mongory_memory_pool_t *pool;

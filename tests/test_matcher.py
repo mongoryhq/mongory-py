@@ -500,6 +500,76 @@ class TestMongoryPythonAPI(unittest.TestCase):
         self.assertTrue(matcher.match({"items": [{"id": 42}]}))
         self.assertLess(sys.getsizeof(matcher), 100_000)
 
+    def test_builtin_operator_override_rejected(self) -> None:
+        for builtin in ("$eq", "$ne", "$gte", "$in", "$and", "$or", "$nor", "$not", "$regex", "$options"):
+            with self.subTest(builtin=builtin):
+                with self.assertRaises(mongory.InvalidOptionError):
+                    mongory.compile({}, operators={builtin: lambda _arg: (lambda _v, _e: True)})
+
+    def test_regex_syntax_validated_at_compile_time(self) -> None:
+        for cond in (
+            {"s": {"$regex": "("}},
+            {"s": {"$regex": "[", "$options": "i"}},
+            {"user.email.$regex": "(unclosed"},
+            {"$or": [{"s": {"$regex": "*bad"}}]},
+        ):
+            with self.subTest(cond=cond):
+                with self.assertRaises(mongory.InvalidConditionError) as ctx:
+                    mongory.compile(cond)
+                self.assertIsInstance(ctx.exception.__cause__, re.error)
+
+        # Literal $eq document containing a "$regex" key is data, not a regex operator
+        m_lit = mongory.compile({"doc": {"$eq": {"$regex": "("}}})
+        self.assertTrue(m_lit.match({"doc": {"$regex": "("}}))
+
+    def test_converters_apply_to_builtin_subclasses_and_exact_builtins_at_match_time(self) -> None:
+        from collections import defaultdict
+        from enum import IntEnum
+        from typing import NamedTuple
+
+        class Point(NamedTuple):
+            x: int
+            y: int
+
+        class Color(IntEnum):
+            RED = 1
+            BLUE = 2
+
+        class TagStr(str):
+            pass
+
+        # NamedTuple -> dict works for both top-level and nested records
+        m_pt = mongory.compile({"x": 1, "y": {"$gte": 2}}, converters={Point: lambda p: p._asdict()})
+        self.assertTrue(m_pt.match(Point(1, 3)))
+        self.assertFalse(m_pt.match(Point(1, 1)))
+
+        m_nested_pt = mongory.compile({"pt": Point(1, 2)}, converters={Point: lambda p: p._asdict()})
+        self.assertTrue(m_nested_pt.match({"pt": Point(1, 2)}))
+        self.assertTrue(m_nested_pt.match({"pt": {"x": 1, "y": 2}}))
+
+        # IntEnum, str subclass, and dict subclass converters fire at match time
+        m_enum = mongory.compile({"color": "RED"}, converters={Color: lambda c: c.name})
+        self.assertTrue(m_enum.match({"color": Color.RED}))
+        self.assertFalse(m_enum.match({"color": Color.BLUE}))
+
+        m_str_sub = mongory.compile({"tag": "prod"}, converters={TagStr: lambda s: s.lower()})
+        self.assertTrue(m_str_sub.match({"tag": TagStr("PROD")}))
+        self.assertFalse(m_str_sub.match({"tag": "PROD"}))
+
+        m_dd = mongory.compile({"bag": {"k": "v"}}, converters={defaultdict: lambda d: {"k": d["k"]}})
+        dd: defaultdict[str, str] = defaultdict(str, {"k": "v", "extra": "ignored"})
+        self.assertTrue(m_dd.match({"bag": dd}))
+
+        # Exact builtin converter (str) applies symmetrically on both sides
+        m_ci = mongory.compile({"name": "ALICE"}, converters={str: lambda s: s.lower()})
+        self.assertTrue(m_ci.match({"name": "Alice"}))
+        self.assertFalse(m_ci.match({"name": "Bob"}))
+
+        # Unregistered builtin subclasses still fall back to normal tuple/int behavior
+        # even when another converter is registered.
+        m_other = mongory.compile({"pt.0": 1, "color": 1}, converters={Money: lambda m: m.amount})
+        self.assertTrue(m_other.match({"pt": Point(1, 2), "color": Color.RED}))
+
 
 if __name__ == "__main__":
     unittest.main()

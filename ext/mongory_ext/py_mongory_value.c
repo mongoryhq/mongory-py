@@ -116,7 +116,7 @@ static PyObject *py_convert_data_obj(py_mongory_matcher_t *owner, PyObject *trac
   if (!owner || !owner->context || owner->context == Py_None || py_callback_aborted()) {
     return NULL;
   }
-  PyObject *conv = PyObject_CallMethod(owner->context, "convert_data", "O", obj);
+  PyObject *conv = PyObject_CallMethod(owner->context, "convert_data", "(O)", obj);
   if (!conv) {
     py_capture_callback_error();
     return NULL;
@@ -134,7 +134,42 @@ static PyObject *py_convert_data_obj(py_mongory_matcher_t *owner, PyObject *trac
   return conv;
 }
 
+static bool py_can_fast_path_before_converter(py_mongory_matcher_t *owner, PyObject *obj) {
+  if (!owner || !owner->has_converters) {
+    return true;
+  }
+  uint16_t mask = owner->conv_exact_mask;
+  if (obj == Py_None) return (mask & PY_CONV_NONE) == 0;
+  if (PyBool_Check(obj)) return (mask & PY_CONV_BOOL) == 0;
+  if (PyLong_CheckExact(obj)) return (mask & PY_CONV_INT) == 0;
+  if (PyFloat_CheckExact(obj)) return (mask & PY_CONV_FLOAT) == 0;
+  if (PyUnicode_CheckExact(obj)) return (mask & PY_CONV_STR) == 0;
+  if (PyDict_CheckExact(obj)) return (mask & PY_CONV_DICT) == 0;
+  if (PyList_CheckExact(obj)) return (mask & PY_CONV_LIST) == 0;
+  if (PyTuple_CheckExact(obj)) return (mask & PY_CONV_TUPLE) == 0;
+  if (py_re_pattern_type && (PyObject *)Py_TYPE(obj) == py_re_pattern_type) {
+    return (mask & PY_CONV_REGEX) == 0;
+  }
+  return false;
+}
+
 static mongory_value *py_to_mongory_value_shallow_rec(mongory_memory_pool *pool, PyObject *obj, bool converted) {
+  py_mongory_memory_pool_t *py_pool = (py_mongory_memory_pool_t *)pool;
+  py_mongory_matcher_t *owner = py_pool ? py_pool->owner : NULL;
+
+  if (!converted && obj && !py_can_fast_path_before_converter(owner, obj)) {
+    PyObject *conv = py_convert_data_obj(owner, py_pool ? py_pool->scratch_refs : NULL, obj);
+    if (conv) {
+      mongory_value *res = py_to_mongory_value_shallow_rec(pool, conv, true);
+      if (res) res->origin = (void *)obj;
+      return res;
+    }
+    if (py_callback_aborted()) {
+      return py_wrap_unsupported(pool, obj);
+    }
+    converted = true;
+  }
+
   mongory_value *mg_val = py_to_mongory_value_primitive(pool, obj);
   if (mg_val) {
     mg_val->origin = (void *)obj;
@@ -149,8 +184,6 @@ static mongory_value *py_to_mongory_value_shallow_rec(mongory_memory_pool *pool,
     return py_mongory_table_wrap(pool, obj);
   }
 
-  py_mongory_memory_pool_t *py_pool = (py_mongory_memory_pool_t *)pool;
-  py_mongory_matcher_t *owner = py_pool ? py_pool->owner : NULL;
   if (!converted) {
     PyObject *conv = py_convert_data_obj(owner, py_pool ? py_pool->scratch_refs : NULL, obj);
     if (conv) {

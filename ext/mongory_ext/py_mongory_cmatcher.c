@@ -103,6 +103,68 @@ static bool py_read_size_attr(PyObject *obj, const char *name, size_t *out, bool
   return true;
 }
 
+static int py_check_converter_mask(PyObject *ctx_obj, bool *has_converters, uint16_t *mask_out) {
+  *has_converters = false;
+  *mask_out = 0;
+  if (!ctx_obj || ctx_obj == Py_None) {
+    return 0;
+  }
+  PyObject *convs = PyObject_GetAttrString(ctx_obj, "converters");
+  if (!convs) {
+    if (PyErr_ExceptionMatches(PyExc_AttributeError)) {
+      PyErr_Clear();
+      return 0;
+    }
+    return -1;
+  }
+  if (!PyDict_Check(convs) || PyDict_GET_SIZE(convs) == 0) {
+    Py_DECREF(convs);
+    return 0;
+  }
+
+  *has_converters = true;
+  uint16_t mask = 0;
+  Py_ssize_t pos = 0;
+  PyObject *typ = NULL;
+  PyObject *fn = NULL;
+  while (PyDict_Next(convs, &pos, &typ, &fn)) {
+    Py_INCREF(typ);
+    int rc;
+    if ((rc = PyObject_IsSubclass((PyObject *)Py_TYPE(Py_None), typ)) < 0) goto err;
+    if (rc) mask |= PY_CONV_NONE;
+    /* Keep CompileContext._apply_converter's `bool != int` rule when typ is exact `int`. */
+    if (typ != (PyObject *)&PyLong_Type) {
+      if ((rc = PyObject_IsSubclass((PyObject *)&PyBool_Type, typ)) < 0) goto err;
+      if (rc) mask |= PY_CONV_BOOL;
+    }
+    if ((rc = PyObject_IsSubclass((PyObject *)&PyLong_Type, typ)) < 0) goto err;
+    if (rc) mask |= PY_CONV_INT;
+    if ((rc = PyObject_IsSubclass((PyObject *)&PyFloat_Type, typ)) < 0) goto err;
+    if (rc) mask |= PY_CONV_FLOAT;
+    if ((rc = PyObject_IsSubclass((PyObject *)&PyUnicode_Type, typ)) < 0) goto err;
+    if (rc) mask |= PY_CONV_STR;
+    if ((rc = PyObject_IsSubclass((PyObject *)&PyTuple_Type, typ)) < 0) goto err;
+    if (rc) mask |= PY_CONV_TUPLE;
+    if ((rc = PyObject_IsSubclass((PyObject *)&PyList_Type, typ)) < 0) goto err;
+    if (rc) mask |= PY_CONV_LIST;
+    if ((rc = PyObject_IsSubclass((PyObject *)&PyDict_Type, typ)) < 0) goto err;
+    if (rc) mask |= PY_CONV_DICT;
+    if (py_re_pattern_type) {
+      if ((rc = PyObject_IsSubclass(py_re_pattern_type, typ)) < 0) goto err;
+      if (rc) mask |= PY_CONV_REGEX;
+    }
+    Py_DECREF(typ);
+  }
+  Py_DECREF(convs);
+  *mask_out = mask;
+  return 0;
+
+err:
+  Py_DECREF(typ);
+  Py_DECREF(convs);
+  return -1;
+}
+
 static int CMatcher_init(py_mongory_matcher_t *self, PyObject *args, PyObject *kwds) {
   static char *kwlist[] = {"condition", "context", NULL};
   PyObject *cond_obj = NULL;
@@ -126,6 +188,9 @@ static int CMatcher_init(py_mongory_matcher_t *self, PyObject *args, PyObject *k
   bool has_nodes = false;
   if (!py_read_size_attr(ctx_obj, "max_depth", &ctx_depth, &has_depth) ||
       !py_read_size_attr(ctx_obj, "max_nodes", &ctx_nodes, &has_nodes)) {
+    return -1;
+  }
+  if (py_check_converter_mask(ctx_obj, &self->has_converters, &self->conv_exact_mask) < 0) {
     return -1;
   }
 

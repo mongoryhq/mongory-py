@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Any
 
@@ -23,6 +24,29 @@ OperatorCompiler = Callable[[Any], OperatorPredicate]
 
 # Operators whose operand is a data literal (compared against records), not a nested condition.
 _LITERAL_OPERATORS = frozenset({"$eq", "$ne", "$in", "$nin"})
+_BUILTIN_OPERATORS = frozenset(
+    {
+        "$eq",
+        "$ne",
+        "$gt",
+        "$gte",
+        "$lt",
+        "$lte",
+        "$in",
+        "$nin",
+        "$exists",
+        "$present",
+        "$and",
+        "$or",
+        "$nor",
+        "$not",
+        "$elemMatch",
+        "$every",
+        "$size",
+        "$regex",
+        "$options",
+    }
+)
 
 
 def _analyze_key(key: str) -> tuple[int, str]:
@@ -87,6 +111,8 @@ class CompileContext:
             for name, compiler in operators.items():
                 if not isinstance(name, str) or not name.startswith("$") or len(name) < 2 or not callable(compiler):
                     raise invalid_option_error(f"Invalid custom operator registration: {name!r}")
+                if name in _BUILTIN_OPERATORS:
+                    raise invalid_option_error(f"Cannot override built-in operator: {name!r}")
                 self.operators[name] = compiler
 
         self.max_depth = max_depth
@@ -183,6 +209,13 @@ class CompileContext:
             return self._copy_literal(value, depth=depth, seen=seen)
 
         value = self._apply_converter(value)
+
+        if parent_key == "$regex" and isinstance(value, str):
+            try:
+                re.compile(value)
+            except re.error as exc:
+                raise self._invalid_condition_error(f"Invalid $regex pattern: {exc}") from exc
+            return value
 
         if isinstance(value, Mapping):
             return self._normalize_mapping(value, depth=depth + 1, seen=seen, nodes=nodes)
