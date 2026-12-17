@@ -1,6 +1,6 @@
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any, TypeVar
-from . import op as op, operator as operator
+from . import op as op, operator as operator, q as q
 
 __version__: str
 DEFAULT_MAX_DEPTH: int

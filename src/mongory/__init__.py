@@ -45,7 +45,7 @@ import sys
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any, TypeVar
 
-from . import op, operator
+from . import op, operator, q
 from ._mongory_ext import CMatcher as _CMatcher
 from ._mongory_ext import InvalidConditionError, MongoryError
 from ._normalize import (
@@ -588,4 +588,5 @@ __all__ = [
     "match",
     "op",
     "operator",
+    "q",
 ]

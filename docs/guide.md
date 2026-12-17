@@ -180,6 +180,27 @@ m = mongory.compile(
 `from mongory import op` provides constants for all 18 operators plus `$options`:
 `EQ`, `NE`, `GT`, `GTE`, `LT`, `LTE`, `IN`, `NIN`, `EXISTS`, `PRESENT`, `AND`, `OR`, `NOR`, `NOT`, `ELEM_MATCH`, `EVERY`, `SIZE`, `REGEX`, `OPTIONS`.
 
+## Expression Builder (`mongory.q`)
+
+For hand-written Python queries, the optional `mongory.q` module provides `F`, `Q`, `and_`, `or_`, `nor`, and `not_`. Expressions implement `Mapping[str, Any]` (so they pass straight into `Matcher` / `compile`) and serialize to standard JSON dicts via `.to_dict()`:
+
+```python
+import mongory
+from mongory.q import F, Q
+
+rule = (
+    F.active.eq(True)
+    & (F.age >= 18) & (F.age < 65)
+    & (F.tags.in_(["py", "go"]) | F.name.regex(r"^A", "i"))
+    & ~Q(status="banned")
+)
+
+matcher = mongory.Matcher(rule)
+portable_json = rule.to_dict()  # {"active": {"$eq": True}, "age": {"$gte": 18, "$lt": 65}, ...}
+```
+
+Nested paths (`F.user.profile.city`), escaped literal dots (`F["a.b"]`), and array indices (`F.tags[0]`, `F.tags[-1]`) are all supported.
+
 ## Explain & Trace Schema
 
 `explain_tree()` and `trace_tree(record)` return JSON-serializable `dict` trees following the cross-language [`mongory-spec` schema](https://github.com/mongoryhq/mongory-spec/blob/main/docs/explain-trace-schema.md) in `snake_case`:
