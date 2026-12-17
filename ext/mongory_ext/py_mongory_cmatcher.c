@@ -202,6 +202,20 @@ static int py_init_field_hooks(py_mongory_matcher_t *self, PyObject *ctx_obj) {
     return -1;
   }
 
+  if (!self->has_field_resolvers) {
+    PyObject *attr_access = PyObject_GetAttrString(ctx_obj, "attr_access");
+    if (attr_access) {
+      int truth = PyObject_IsTrue(attr_access);
+      Py_DECREF(attr_access);
+      if (truth < 0) return -1;
+      if (truth == 1) self->has_field_resolvers = true;
+    } else if (PyErr_ExceptionMatches(PyExc_AttributeError)) {
+      PyErr_Clear();
+    } else {
+      return -1;
+    }
+  }
+
   if (self->fields_dict || self->has_field_resolvers) {
     PyObject *missing = PyObject_GetAttrString(ctx_obj, "missing");
     if (!missing) {

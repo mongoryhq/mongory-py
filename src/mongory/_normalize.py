@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import re
+import types
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Any
 
@@ -35,6 +36,23 @@ class _MissingType:
 
 
 MISSING = _MissingType()
+
+
+def attr_resolver(*, allow_private: bool = False) -> FieldResolver:
+    """Return a field resolver that reads object attributes lazily via `getattr()`.
+
+    By default, attribute names starting with `_` (private and dunder attributes
+    such as `__class__`) return `MISSING` to prevent unintended probing.
+    """
+    if not isinstance(allow_private, bool):
+        raise TypeError("allow_private must be a bool")
+
+    def _resolve(obj: Any, key: str) -> Any:
+        if not allow_private and key.startswith("_"):
+            return MISSING
+        return getattr(obj, key, MISSING)
+
+    return _resolve
 
 # Operators whose operand is a data literal (compared against records), not a nested condition.
 _LITERAL_OPERATORS = frozenset({"$eq", "$ne", "$in", "$nin"})
@@ -100,6 +118,7 @@ class CompileContext:
         fields: Mapping[str, FieldGetter] | None = None,
         field_resolvers: Mapping[type, FieldResolver] | None = None,
         operators: Mapping[str, OperatorCompiler] | None = None,
+        attr_access: bool = False,
         max_depth: int = DEFAULT_MAX_DEPTH,
         max_nodes: int = DEFAULT_MAX_NODES,
         invalid_option_error: type[Exception],
@@ -110,6 +129,8 @@ class CompileContext:
             raise invalid_option_error("max_depth must be a positive integer")
         if not isinstance(max_nodes, int) or isinstance(max_nodes, bool) or max_nodes < 1:
             raise invalid_option_error("max_nodes must be a positive integer")
+        if not isinstance(attr_access, bool):
+            raise invalid_option_error("attr_access must be a bool")
 
         self.converters: dict[type, Callable[[Any], Any]] = {}
         if converters is not None:
@@ -149,6 +170,7 @@ class CompileContext:
                     raise invalid_option_error(f"Cannot override built-in operator: {name!r}")
                 self.operators[name] = compiler
 
+        self.attr_access = attr_access
         self.missing = MISSING
         self.max_depth = max_depth
         self.max_nodes = max_nodes
@@ -162,6 +184,8 @@ class CompileContext:
         for typ in self.field_resolvers:
             if isinstance(obj, typ):
                 return True
+        if self.attr_access and not isinstance(obj, (Mapping, Sequence, type)):
+            return True
         return False
 
     def resolve_field(self, obj: Any, key: str) -> Any:
@@ -170,12 +194,17 @@ class CompileContext:
                 val = resolver(obj, key)
                 if val is not MISSING:
                     return val
+        if self.attr_access and not isinstance(obj, (Mapping, Sequence, type)):
+            if not key.startswith("_"):
+                return getattr(obj, key, MISSING)
         return MISSING
 
     def convert_explicit(self, value: Any) -> Any:
         return self._apply_converter(value)
 
     def convert_builtin(self, value: Any) -> Any:
+        if isinstance(value, types.SimpleNamespace):
+            return vars(value)
         if dataclasses.is_dataclass(value) and not isinstance(value, type):
             return {f.name: getattr(value, f.name) for f in dataclasses.fields(value)}
         if not isinstance(value, type):

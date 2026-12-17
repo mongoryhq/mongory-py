@@ -89,10 +89,12 @@ matched = engine.match({"tags": {"$in": ["vip"]}}, {"tags": {"vip", "beta"}})
 Out of the box, `mongory` supports:
 - `dict` and any `collections.abc.Mapping`
 - `list`, `tuple`
-- `@dataclass` instances
+- `@dataclass` instances and `types.SimpleNamespace`
 - Pydantic v2 models (via `model_dump()` duck-typing)
 - `str`, `int`, `float`, `bool`, `None` (`bool` is strictly distinct from `int`: `True != 1`, `False != 0`)
 - `re.Pattern` (precompiled regexes) in conditions; string `$regex` patterns are validated fail-fast at compile time with `re.compile`
+
+For plain Python classes or ORM models (SQLAlchemy, Django), pass `attr_access=True` (or scope to specific classes with `field_resolvers={User: mongory.attr_resolver()}`): public attributes are read lazily via `getattr()` while `_`-prefixed private and dunder attributes (such as `__class__`) are blocked by default.
 
 For domain objects or built-in subclasses (`NamedTuple`, `IntEnum`, `StrEnum`, `defaultdict`, `set`, `Decimal`, `UUID`, `datetime`), register `converters={Type: fn}`:
 

@@ -57,6 +57,7 @@ from ._normalize import (
     FieldResolver,
     OperatorCompiler,
     OperatorPredicate,
+    attr_resolver,
 )
 from ._tree import render_explain_tree, render_trace_tree
 
@@ -96,6 +97,7 @@ class Matcher:
         fields: Mapping[str, FieldGetter] | None = None,
         field_resolvers: Mapping[type, FieldResolver] | None = None,
         operators: Mapping[str, OperatorCompiler] | None = None,
+        attr_access: bool = False,
         max_depth: int = DEFAULT_MAX_DEPTH,
         max_nodes: int = DEFAULT_MAX_NODES,
     ) -> None:
@@ -104,6 +106,7 @@ class Matcher:
             fields=fields,
             field_resolvers=field_resolvers,
             operators=operators,
+            attr_access=attr_access,
             max_depth=max_depth,
             max_nodes=max_nodes,
             invalid_option_error=InvalidOptionError,
@@ -184,6 +187,7 @@ class Matcher:
         fields = dict(ctx.fields)
         field_resolvers = dict(ctx.field_resolvers)
         operators = dict(ctx.operators)
+        attr_access = ctx.attr_access
         max_depth = ctx.max_depth
         max_nodes = ctx.max_nodes
         if other_ctx is not None:
@@ -191,6 +195,7 @@ class Matcher:
             fields.update(other_ctx.fields)
             field_resolvers.update(other_ctx.field_resolvers)
             operators.update(other_ctx.operators)
+            attr_access = attr_access or other_ctx.attr_access
             max_depth = max(max_depth, other_ctx.max_depth)
             max_nodes = max(max_nodes, other_ctx.max_nodes)
 
@@ -200,6 +205,7 @@ class Matcher:
             fields=fields or None,
             field_resolvers=field_resolvers or None,
             operators=operators or None,
+            attr_access=attr_access,
             max_depth=max_depth,
             max_nodes=max_nodes,
         )
@@ -229,6 +235,7 @@ class Matcher:
             fields=dict(ctx.fields) or None,
             field_resolvers=dict(ctx.field_resolvers) or None,
             operators=dict(ctx.operators) or None,
+            attr_access=ctx.attr_access,
             max_depth=ctx.max_depth,
             max_nodes=ctx.max_nodes,
         )
@@ -324,9 +331,9 @@ class Matcher:
 
 
 class Engine:
-    """Reusable compile-scoped configuration preset (`converters`, `fields`, `field_resolvers`, `operators`, limits)."""
+    """Reusable compile-scoped configuration preset (`converters`, `fields`, `field_resolvers`, `operators`, `attr_access`, limits)."""
 
-    __slots__ = ("_converters", "_fields", "_field_resolvers", "_operators", "_max_depth", "_max_nodes")
+    __slots__ = ("_converters", "_fields", "_field_resolvers", "_operators", "_attr_access", "_max_depth", "_max_nodes")
 
     def __init__(
         self,
@@ -335,6 +342,7 @@ class Engine:
         fields: Mapping[str, FieldGetter] | None = None,
         field_resolvers: Mapping[type, FieldResolver] | None = None,
         operators: Mapping[str, OperatorCompiler] | None = None,
+        attr_access: bool = False,
         max_depth: int = DEFAULT_MAX_DEPTH,
         max_nodes: int = DEFAULT_MAX_NODES,
     ) -> None:
@@ -344,6 +352,7 @@ class Engine:
             fields=fields,
             field_resolvers=field_resolvers,
             operators=operators,
+            attr_access=attr_access,
             max_depth=max_depth,
             max_nodes=max_nodes,
             invalid_option_error=InvalidOptionError,
@@ -354,6 +363,7 @@ class Engine:
         self._fields = dict(ctx.fields)
         self._field_resolvers = dict(ctx.field_resolvers)
         self._operators = dict(ctx.operators)
+        self._attr_access = ctx.attr_access
         self._max_depth = ctx.max_depth
         self._max_nodes = ctx.max_nodes
 
@@ -361,7 +371,7 @@ class Engine:
         return (
             f"Engine(converters={len(self._converters)}, fields={list(self._fields)}, "
             f"field_resolvers={len(self._field_resolvers)}, operators={list(self._operators)}, "
-            f"max_depth={self._max_depth}, max_nodes={self._max_nodes})"
+            f"attr_access={self._attr_access}, max_depth={self._max_depth}, max_nodes={self._max_nodes})"
         )
 
     def compile(
@@ -372,6 +382,7 @@ class Engine:
         fields: Mapping[str, FieldGetter] | None = None,
         field_resolvers: Mapping[type, FieldResolver] | None = None,
         operators: Mapping[str, OperatorCompiler] | None = None,
+        attr_access: bool | None = None,
         max_depth: int | None = None,
         max_nodes: int | None = None,
     ) -> Matcher:
@@ -414,6 +425,7 @@ class Engine:
             fields=merged_fields,
             field_resolvers=merged_field_resolvers,
             operators=merged_operators,
+            attr_access=self._attr_access if attr_access is None else attr_access,
             max_depth=self._max_depth if max_depth is None else max_depth,
             max_nodes=self._max_nodes if max_nodes is None else max_nodes,
         )
@@ -426,6 +438,7 @@ class Engine:
         fields: Mapping[str, FieldGetter] | None = None,
         field_resolvers: Mapping[type, FieldResolver] | None = None,
         operators: Mapping[str, OperatorCompiler] | None = None,
+        attr_access: bool | None = None,
         max_depth: int | None = None,
         max_nodes: int | None = None,
     ) -> Matcher:
@@ -437,6 +450,7 @@ class Engine:
             fields=fields,
             field_resolvers=field_resolvers,
             operators=operators,
+            attr_access=attr_access,
             max_depth=max_depth,
             max_nodes=max_nodes,
         )
@@ -450,6 +464,7 @@ class Engine:
         fields: Mapping[str, FieldGetter] | None = None,
         field_resolvers: Mapping[type, FieldResolver] | None = None,
         operators: Mapping[str, OperatorCompiler] | None = None,
+        attr_access: bool | None = None,
         max_depth: int | None = None,
         max_nodes: int | None = None,
     ) -> bool:
@@ -460,6 +475,7 @@ class Engine:
             fields=fields,
             field_resolvers=field_resolvers,
             operators=operators,
+            attr_access=attr_access,
             max_depth=max_depth,
             max_nodes=max_nodes,
         ).match(record)
@@ -484,6 +500,7 @@ def compile(
     fields: Mapping[str, FieldGetter] | None = None,
     field_resolvers: Mapping[type, FieldResolver] | None = None,
     operators: Mapping[str, OperatorCompiler] | None = None,
+    attr_access: bool = False,
     max_depth: int = DEFAULT_MAX_DEPTH,
     max_nodes: int = DEFAULT_MAX_NODES,
 ) -> Matcher:
@@ -494,6 +511,7 @@ def compile(
         fields=fields,
         field_resolvers=field_resolvers,
         operators=operators,
+        attr_access=attr_access,
         max_depth=max_depth,
         max_nodes=max_nodes,
     )
@@ -506,6 +524,7 @@ def compile_json(
     fields: Mapping[str, FieldGetter] | None = None,
     field_resolvers: Mapping[type, FieldResolver] | None = None,
     operators: Mapping[str, OperatorCompiler] | None = None,
+    attr_access: bool = False,
     max_depth: int = DEFAULT_MAX_DEPTH,
     max_nodes: int = DEFAULT_MAX_NODES,
 ) -> Matcher:
@@ -517,6 +536,7 @@ def compile_json(
         fields=fields,
         field_resolvers=field_resolvers,
         operators=operators,
+        attr_access=attr_access,
         max_depth=max_depth,
         max_nodes=max_nodes,
     )
@@ -530,6 +550,7 @@ def match(
     fields: Mapping[str, FieldGetter] | None = None,
     field_resolvers: Mapping[type, FieldResolver] | None = None,
     operators: Mapping[str, OperatorCompiler] | None = None,
+    attr_access: bool = False,
     max_depth: int = DEFAULT_MAX_DEPTH,
     max_nodes: int = DEFAULT_MAX_NODES,
 ) -> bool:
@@ -540,6 +561,7 @@ def match(
         fields=fields,
         field_resolvers=field_resolvers,
         operators=operators,
+        attr_access=attr_access,
         max_depth=max_depth,
         max_nodes=max_nodes,
     ).match(record)
@@ -558,6 +580,7 @@ __all__ = [
     "OperatorCompiler",
     "FieldGetter",
     "FieldResolver",
+    "attr_resolver",
     "Engine",
     "Matcher",
     "compile",

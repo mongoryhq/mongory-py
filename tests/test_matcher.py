@@ -802,6 +802,50 @@ class TestMongoryPythonAPI(unittest.TestCase):
         with self.assertRaises(TypeError):
             _ = is_adult | "bad"  # type: ignore[operator]
 
+    def test_simple_namespace_and_safe_attr_access(self) -> None:
+        from types import SimpleNamespace
+
+        # 1. SimpleNamespace works out of the box
+        ns = SimpleNamespace(name="Ann", age=30, profile=SimpleNamespace(city="Taipei"))
+        self.assertTrue(mongory.match({"name": "Ann", "profile.city": "Taipei"}, ns))
+        self.assertFalse(mongory.match({"profile.city": "Tokyo"}, ns))
+
+        # 2. Plain Python objects / ORM-style classes with attr_access=True
+        class Address:
+            def __init__(self, city: str) -> None:
+                self.city = city
+
+        class User:
+            def __init__(self, name: str, age: int, addr: Address) -> None:
+                self.name = name
+                self.age = age
+                self.address = addr
+                self._secret = "hidden"
+
+        u = User("Ann", 30, Address("Taipei"))
+        # Without attr_access, plain class does not expose attributes
+        self.assertFalse(mongory.match({"name": "Ann"}, u))
+
+        # With attr_access=True, public attributes & nested objects resolve lazily,
+        # while private `_` and dunder `__class__` attributes are blocked by default.
+        eng = mongory.Engine(attr_access=True)
+        m = eng.compile({"name": "Ann", "age": {op.GTE: 18}, "address.city": "Taipei"})
+        self.assertIn(u, m)
+        self.assertFalse(eng.match({"_secret": "hidden"}, u))
+        self.assertFalse(eng.match({"__class__": {op.EXISTS: True}}, u))
+
+        # Scoped attr_resolver with explicit allow_private=True opt-in
+        m_priv = mongory.compile(
+            {"_secret": "hidden"},
+            field_resolvers={User: mongory.attr_resolver(allow_private=True)},
+        )
+        self.assertTrue(m_priv.match(u))
+
+        with self.assertRaises(mongory.InvalidOptionError):
+            mongory.compile({}, attr_access="yes")  # type: ignore[arg-type]
+        with self.assertRaises(TypeError):
+            mongory.attr_resolver(allow_private="yes")  # type: ignore[arg-type]
+
 
 if __name__ == "__main__":
     unittest.main()

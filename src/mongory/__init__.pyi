@@ -16,6 +16,8 @@ OperatorCompiler = Callable[[Any], OperatorPredicate]
 FieldGetter = Callable[[Any], Any]
 FieldResolver = Callable[[Any, str], Any]
 
+def attr_resolver(*, allow_private: bool = False) -> FieldResolver: ...
+
 class MongoryError(Exception): ...
 class InvalidConditionError(MongoryError, ValueError): ...
 class InvalidOptionError(MongoryError, ValueError): ...
@@ -30,6 +32,7 @@ class Matcher:
         fields: Mapping[str, FieldGetter] | None = None,
         field_resolvers: Mapping[type, FieldResolver] | None = None,
         operators: Mapping[str, OperatorCompiler] | None = None,
+        attr_access: bool = False,
         max_depth: int = ...,
         max_nodes: int = ...,
     ) -> None: ...
@@ -65,6 +68,7 @@ class Engine:
         fields: Mapping[str, FieldGetter] | None = None,
         field_resolvers: Mapping[type, FieldResolver] | None = None,
         operators: Mapping[str, OperatorCompiler] | None = None,
+        attr_access: bool = False,
         max_depth: int = ...,
         max_nodes: int = ...,
     ) -> None: ...
@@ -77,6 +81,7 @@ class Engine:
         fields: Mapping[str, FieldGetter] | None = None,
         field_resolvers: Mapping[type, FieldResolver] | None = None,
         operators: Mapping[str, OperatorCompiler] | None = None,
+        attr_access: bool | None = None,
         max_depth: int | None = None,
         max_nodes: int | None = None,
     ) -> Matcher: ...
@@ -88,6 +93,7 @@ class Engine:
         fields: Mapping[str, FieldGetter] | None = None,
         field_resolvers: Mapping[type, FieldResolver] | None = None,
         operators: Mapping[str, OperatorCompiler] | None = None,
+        attr_access: bool | None = None,
         max_depth: int | None = None,
         max_nodes: int | None = None,
     ) -> Matcher: ...
@@ -100,6 +106,7 @@ class Engine:
         fields: Mapping[str, FieldGetter] | None = None,
         field_resolvers: Mapping[type, FieldResolver] | None = None,
         operators: Mapping[str, OperatorCompiler] | None = None,
+        attr_access: bool | None = None,
         max_depth: int | None = None,
         max_nodes: int | None = None,
     ) -> bool: ...
