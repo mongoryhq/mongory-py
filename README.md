@@ -55,9 +55,49 @@ top1 = list(matcher.filter(users, limit=1))  # [Ann]
 first = matcher.find_one(users)              # Ann
 total = matcher.count(users)                 # 2
 
-# Matcher also implements __call__:
+# Matcher implements __call__ and __contains__:
 via_builtin = list(filter(matcher, users))   # [Ann, Bob]
+is_match = users[0] in matcher               # True
 ```
+
+### Pythonic Workflows: `mongory.q`, Composition, Pydantic v2 & `attr_access`
+
+- **Expression builder (`mongory.q`) & matcher composition (`&`, `|`, `~`)**: write Pythonic rules with `F` / `Q` and still serialize to portable JSON dicts via `.to_dict()`, or compose compiled `Matcher` instances while preserving their options:
+
+```python
+import mongory
+from mongory.q import F, Q
+
+rule = (
+    Q(active=True)
+    & (F.age >= 18) & (F.age < 65)
+    & (F.tags.in_(["py", "go"]) | F.name.regex(r"^A", "i"))
+    & ~Q(status="banned")
+)
+
+base = mongory.Matcher(rule)
+vip_only = base & mongory.Matcher({"role": "vip"})
+matched = [u for u in users if u in vip_only]
+portable_json = rule.to_dict()  # share with DB / JS / Go
+```
+
+- **Zero-dependency Pydantic v2 / FastAPI & `compile_json`**: use `mongory.Matcher` directly as a Pydantic v2 field type (invalid queries surface as `ValidationError` / HTTP `422` at parse time) or decode standalone JSON with `compile_json`:
+
+```python
+from pydantic import BaseModel
+import mongory
+
+class AlertRule(BaseModel):
+    name: str
+    condition: mongory.Matcher
+
+rule = AlertRule.model_validate_json('{"name": "adults", "condition": {"age": {"$gte": 18}}}')
+rule.condition(users[0])  # compiled C99 matcher ready to run
+
+m = mongory.compile_json('{"age": {"$gte": 18}, "active": true}')
+```
+
+- **Plain objects, `SimpleNamespace` & safe `attr_access`**: `dict`, `@dataclass`, `SimpleNamespace`, and Pydantic v2 models work out of the box. For ORM models or plain Python classes, pass `attr_access=True` (or `field_resolvers={User: mongory.attr_resolver()}`) — `_`-prefixed private and dunder attributes are blocked by default. See [docs/guide.md](docs/guide.md) for the full API reference.
 
 ## Why Mongory? (and When Not to Use It)
 
@@ -138,11 +178,11 @@ matcher = engine.compile(
 print(matcher.match({"price": Money("USD", 150), "tags": {"vip", "new"}}))  # True
 ```
 
-`dict`, `Mapping`, `@dataclass`, and Pydantic v2 models (`model_dump()`) work out of the box; `NamedTuple`, `IntEnum`, `StrEnum`, and custom classes can be mapped symmetrically via `converters`, or queried lazily via `fields` / `field_resolvers` (using `mongory.MISSING`).
+`dict`, `Mapping`, `@dataclass`, `types.SimpleNamespace`, and Pydantic v2 models (`model_dump()`) work out of the box; plain classes/ORMs can opt into `attr_access=True` / `attr_resolver()`, while `NamedTuple`, `IntEnum`, `StrEnum`, and custom types can be mapped symmetrically via `converters` or queried lazily via `fields` / `field_resolvers` (using `mongory.MISSING`).
 
 ## Guides, Development & Benchmarks
 
-- [API Guide](docs/guide.md) — `Engine`, `Matcher` methods, `dataclass`/Pydantic/`converters`, `fields`/`field_resolvers`, custom `operators`, unified `explain_tree` / `trace_tree` schema, and exceptions
+- [API Guide](docs/guide.md) — `Engine`, `compile_json`, Pydantic v2 `Matcher` fields, `mongory.q` (`F`/`Q`), `in`/`&`/`|`/`~` protocols, `attr_access`, `converters`/`fields`/`field_resolvers`, custom `operators`, unified `explain_tree`/`trace_tree` schema, and exceptions
 - [Performance & Benchmarks](docs/performance.md) — full monomorphic & polymorphic tables vs `mongoquery` and plain Python
 
 ```bash
