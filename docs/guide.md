@@ -70,6 +70,8 @@ matched = engine.match({"tags": {"$in": ["vip"]}}, {"tags": {"vip", "beta"}})
 | Method / Property | Behavior |
 |---|---|
 | `matcher.match(record)` / `matcher(record)` | Returns `bool` (also works directly with built-in `filter(matcher, records)`) |
+| `record in matcher` | Membership protocol (`__contains__`), alias for `matcher.match(record)` |
+| `m1 & m2`, `m1 \| m2`, `~m1` | Composes `Matcher`s (or plain `dict`s) into a new compiled `Matcher` (`$and` / `$or` / `$not`), preserving compile options |
 | `matcher.filter(records, *, limit=None)` | Lazily yields matching items from any `Iterable[T]` |
 | `matcher.filter_list(records, *, limit=None)` | Eagerly returns `list[T]` (optional `limit`) |
 | `matcher.find_one(records)` | Returns first matching item or `None` |

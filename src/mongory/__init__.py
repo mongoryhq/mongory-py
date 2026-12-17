@@ -156,6 +156,83 @@ class Matcher:
         """Callable alias for `match(record)` (usable directly with built-in `filter(matcher, records)`)."""
         return self._c_matcher.match(record)
 
+    def __contains__(self, record: Any) -> bool:
+        """Membership protocol alias for `match(record)` (`if user in matcher:`)."""
+        return self._c_matcher.match(record)
+
+    def _combine(self, other: Any, operator_key: str, *, reverse: bool = False) -> Matcher:
+        if isinstance(other, Matcher):
+            other_cond = other.condition
+            other_ctx = other._context
+        elif isinstance(other, Mapping):
+            other_cond = other
+            other_ctx = None
+        else:
+            return NotImplemented  # type: ignore[return-value]
+
+        left_cond = other_cond if reverse else self.condition
+        right_cond = self.condition if reverse else other_cond
+        branches: list[Any] = []
+        for branch in (left_cond, right_cond):
+            if isinstance(branch, dict) and len(branch) == 1 and operator_key in branch and isinstance(branch[operator_key], list):
+                branches.extend(branch[operator_key])
+            else:
+                branches.append(branch)
+
+        ctx = self._context
+        converters = dict(ctx.converters)
+        fields = dict(ctx.fields)
+        field_resolvers = dict(ctx.field_resolvers)
+        operators = dict(ctx.operators)
+        max_depth = ctx.max_depth
+        max_nodes = ctx.max_nodes
+        if other_ctx is not None:
+            converters.update(other_ctx.converters)
+            fields.update(other_ctx.fields)
+            field_resolvers.update(other_ctx.field_resolvers)
+            operators.update(other_ctx.operators)
+            max_depth = max(max_depth, other_ctx.max_depth)
+            max_nodes = max(max_nodes, other_ctx.max_nodes)
+
+        return Matcher(
+            {operator_key: branches},
+            converters=converters or None,
+            fields=fields or None,
+            field_resolvers=field_resolvers or None,
+            operators=operators or None,
+            max_depth=max_depth,
+            max_nodes=max_nodes,
+        )
+
+    def __and__(self, other: Matcher | Mapping[str, Any]) -> Matcher:
+        """Combine two matchers or conditions with logical AND (`$and`)."""
+        return self._combine(other, "$and")
+
+    def __rand__(self, other: Mapping[str, Any]) -> Matcher:
+        """Right-hand logical AND (`dict & matcher`)."""
+        return self._combine(other, "$and", reverse=True)
+
+    def __or__(self, other: Matcher | Mapping[str, Any]) -> Matcher:
+        """Combine two matchers or conditions with logical OR (`$or`)."""
+        return self._combine(other, "$or")
+
+    def __ror__(self, other: Mapping[str, Any]) -> Matcher:
+        """Right-hand logical OR (`dict | matcher`)."""
+        return self._combine(other, "$or", reverse=True)
+
+    def __invert__(self) -> Matcher:
+        """Return a new Matcher negating this condition (`$not`)."""
+        ctx = self._context
+        return Matcher(
+            {"$not": self.condition},
+            converters=dict(ctx.converters) or None,
+            fields=dict(ctx.fields) or None,
+            field_resolvers=dict(ctx.field_resolvers) or None,
+            operators=dict(ctx.operators) or None,
+            max_depth=ctx.max_depth,
+            max_nodes=ctx.max_nodes,
+        )
+
     def filter(self, records: Iterable[T], *, limit: int | None = None) -> Iterator[T]:
         """Lazily yield matching records from `records` (up to `limit` when specified)."""
         if limit is not None and (not isinstance(limit, int) or isinstance(limit, bool)):

@@ -765,6 +765,43 @@ class TestMongoryPythonAPI(unittest.TestCase):
             else:
                 sys.modules["pydantic_core"] = old_mod
 
+    def test_matcher_membership_and_bitwise_composition(self) -> None:
+        is_adult = mongory.Matcher({"age": {op.GTE: 18}})
+        is_vip = mongory.Matcher({"tags": "vip"})
+        is_banned = mongory.Matcher({"banned": True})
+
+        # `in` protocol (__contains__)
+        self.assertIn({"age": 25}, is_adult)
+        self.assertNotIn({"age": 12}, is_adult)
+
+        # &, |, ~ composition on Matchers and plain dicts
+        eligible = (is_adult & is_vip) | ~is_banned
+        self.assertIn({"age": 25, "tags": ["vip"], "banned": True}, eligible)
+        self.assertIn({"age": 10, "tags": [], "banned": False}, eligible)
+        self.assertNotIn({"age": 10, "tags": [], "banned": True}, eligible)
+
+        # Right-hand dict & matcher and dict | matcher
+        with_dict_and = {"active": True} & is_adult
+        self.assertIn({"active": True, "age": 20}, with_dict_and)
+        self.assertNotIn({"active": False, "age": 20}, with_dict_and)
+
+        with_dict_or = {"role": "admin"} | is_adult
+        self.assertIn({"role": "admin", "age": 10}, with_dict_or)
+        self.assertIn({"role": "user", "age": 20}, with_dict_or)
+        self.assertNotIn({"role": "user", "age": 10}, with_dict_or)
+
+        # Composition preserves compile-scoped options (fields / converters)
+        m_field = mongory.Matcher({"total": {op.GTE: 100}}, fields={"total": lambda d: d["p"] * d["q"]})
+        m_combined = m_field & {"ok": True}
+        self.assertIn({"p": 25, "q": 4, "ok": True}, m_combined)
+        self.assertNotIn({"p": 25, "q": 3, "ok": True}, m_combined)
+
+        # Unsupported operand returns NotImplemented -> TypeError
+        with self.assertRaises(TypeError):
+            _ = is_adult & 123  # type: ignore[operator]
+        with self.assertRaises(TypeError):
+            _ = is_adult | "bad"  # type: ignore[operator]
+
 
 if __name__ == "__main__":
     unittest.main()
