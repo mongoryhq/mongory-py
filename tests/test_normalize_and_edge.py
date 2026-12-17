@@ -109,6 +109,106 @@ class NormalizeAndEdgeTest(unittest.TestCase):
         self.assertTrue(matched)
         self.assertIn("<Opaque>", trace_text)
 
+    def test_filter_exhaustion_and_engine_compile_overrides(self) -> None:
+        # Exhausting filter() with both matching and non-matching items (no limit hit)
+        m = mongory.compile({"age": {"$gte": 18}})
+        records = [{"age": 10}, {"age": 20}, {"age": 15}, {"age": 30}]
+        self.assertEqual(list(m.filter(records)), [{"age": 20}, {"age": 30}])
+        self.assertEqual(list(m.filter([])), [])
+
+        class _Box:
+            def __init__(self, val: int) -> None:
+                self.val = val
+
+        class _Other:
+            def __init__(self, attrs: dict[str, Any]) -> None:
+                self._attrs = attrs
+
+        class _AltModel:
+            def __init__(self, attrs: dict[str, Any]) -> None:
+                self._attrs = attrs
+
+        engine = mongory.Engine(
+            converters={_Box: lambda b: b.val},
+            fields={"base": lambda r: r.get("a", 0) if isinstance(r, dict) else mongory.MISSING},
+            field_resolvers={_Other: lambda obj, k: obj._attrs.get(k, mongory.MISSING)},
+            operators={"$gt_x": lambda arg: lambda v, e: e and isinstance(v, (int, float)) and v > arg},
+        )
+
+        # Per-call valid overrides merge with Engine defaults
+        m_merged = engine.compile(
+            {"base": 5, "extra": 10, "box": _Box(7), "score": -10, "val": {"$gt_x": 1, "$lt_x": 100}},
+            converters={int: abs},
+            fields={"extra": lambda r: r["a"] * 2},
+            field_resolvers={_AltModel: lambda obj, k: obj._attrs.get(k, mongory.MISSING)},
+            operators={"$lt_x": lambda arg: lambda v, e: e and isinstance(v, (int, float)) and v < arg},
+        )
+        self.assertTrue(m_merged.match({"a": 5, "box": _Box(7), "score": 10, "val": 50}))
+        self.assertFalse(m_merged.match({"a": 5, "box": _Box(7), "score": 10, "val": 150}))
+
+        # Resolver fallback when object type does not match registered resolvers or returns MISSING
+        m_res = engine.compile(
+            {"k": "v", "missing_key": {"$exists": False}},
+            field_resolvers={_AltModel: lambda obj, k: obj._attrs.get(k, mongory.MISSING)},
+        )
+        self.assertTrue(m_res.match(_AltModel({"k": "v"})))
+        self.assertFalse(m_res.match(_Box(1)))
+
+        # Per-call invalid non-Mapping overrides raise InvalidOptionError
+        with self.assertRaises(mongory.InvalidOptionError):
+            engine.compile({"a": 1}, converters="bad")  # type: ignore[arg-type]
+        with self.assertRaises(mongory.InvalidOptionError):
+            engine.compile({"a": 1}, fields="bad")  # type: ignore[arg-type]
+        with self.assertRaises(mongory.InvalidOptionError):
+            engine.compile({"a": 1}, field_resolvers="bad")  # type: ignore[arg-type]
+        with self.assertRaises(mongory.InvalidOptionError):
+            engine.compile({"a": 1}, operators="bad")  # type: ignore[arg-type]
+
+    def test_normalize_custom_op_key_and_builtin_convert_edges(self) -> None:
+        # Non-str key inside custom operator mapping argument raises InvalidConditionError
+        with self.assertRaises(mongory.InvalidConditionError):
+            mongory.compile(
+                {"a": {"$custom": {123: "bad"}}},
+                operators={"$custom": lambda _arg: lambda _v, _e: True},
+            )
+
+        # Class object (type) and object whose model_dump() returns non-Mapping
+        class _BadDump:
+            def model_dump(self) -> list[int]:
+                return [1, 2]
+
+        m_exists = mongory.compile({"cls": {"$exists": True}, "bad": {"$exists": True}})
+        self.assertTrue(m_exists.match({"cls": _BadDump, "bad": _BadDump()}))
+
+    def test_tree_renderer_fallback_branches(self) -> None:
+        from mongory._tree import render_explain_tree, render_trace_tree
+
+        class _Unserializable:
+            def __repr__(self) -> str:
+                return "<Unserializable>"
+
+        # Fallback to kind when label is absent/empty
+        explain = render_explain_tree({"kind": "And", "children": [{"label": "", "kind": "Eq"}]})
+        self.assertIn("And", explain)
+        self.assertIn("Eq", explain)
+
+        # Trace nodes with raw `value` (JSON & non-JSON) and without value/value_text
+        trace = render_trace_tree(
+            {
+                "kind": "And",
+                "status": "pass",
+                "children": [
+                    {"label": "Field: a", "status": "pass", "value": {"x": 1}},
+                    {"label": "Field: b", "status": "fail", "value": _Unserializable()},
+                    {"label": "Field: c", "status": "skip"},
+                ],
+            }
+        )
+        self.assertIn("[PASS] And", trace)
+        self.assertIn('{"x": 1}', trace)
+        self.assertIn("<Unserializable>", trace)
+        self.assertIn("[SKIP] Field: c", trace)
+
 
 if __name__ == "__main__":
     unittest.main()
