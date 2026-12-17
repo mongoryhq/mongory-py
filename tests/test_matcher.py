@@ -705,6 +705,66 @@ class TestMongoryPythonAPI(unittest.TestCase):
         with self.assertRaises(mongory.InvalidOptionError):
             mongory.Engine(field_resolvers={LazyModel: "not_callable"})  # type: ignore[dict-item]
 
+    def test_compile_json_and_pydantic_v2_schema_hook(self) -> None:
+        # compile_json accepts str, bytes, bytearray, and JSON null
+        m1 = mongory.compile_json('{"age": {"$gte": 18}}')
+        self.assertTrue(m1.match({"age": 20}))
+        self.assertFalse(m1.match({"age": 12}))
+
+        m2 = mongory.compile_json(b'{"status": "active"}')
+        self.assertTrue(m2.match({"status": "active"}))
+        self.assertTrue(mongory.compile_json(bytearray(b"null")).match({"any": 1}))
+
+        eng = mongory.Engine(max_depth=4)
+        self.assertTrue(eng.compile_json('{"a": {"b": 1}}').match({"a": {"b": 1}}))
+        with self.assertRaises(mongory.LimitExceededError):
+            eng.compile_json('{"a": {"b": {"c": {"d": {"e": 1}}}}}')
+
+        for bad in ("{bad json", "[1, 2, 3]", '"hello"', 123):
+            with self.assertRaises(mongory.InvalidConditionError):
+                mongory.compile_json(bad)  # type: ignore[arg-type]
+
+        # Test __get_pydantic_core_schema__ via a lightweight fake pydantic_core module
+        # (ensuring zero runtime dependency while verifying validate & serialize hooks)
+        import sys
+        import types
+
+        captured: dict[str, Any] = {}
+
+        fake_cs = types.SimpleNamespace(
+            dict_schema=lambda: {"type": "dict"},
+            is_instance_schema=lambda cls: {"type": "is-instance", "cls": cls},
+            no_info_after_validator_function=lambda fn, schema: {"type": "after", "fn": fn, "schema": schema},
+            no_info_plain_validator_function=lambda fn: {"type": "plain", "fn": fn},
+            union_schema=lambda choices: {"type": "union", "choices": choices},
+            plain_serializer_function_ser_schema=lambda fn: {"type": "ser", "fn": fn},
+            json_or_python_schema=lambda **kw: captured.update(kw) or kw,
+        )
+        fake_mod = types.ModuleType("pydantic_core")
+        fake_mod.core_schema = fake_cs  # type: ignore[attr-defined]
+        old_mod = sys.modules.get("pydantic_core")
+        sys.modules["pydantic_core"] = fake_mod
+        try:
+            schema = mongory.Matcher.__get_pydantic_core_schema__(mongory.Matcher, None)
+            self.assertIn("json_schema", schema)
+            validator = schema["python_schema"]["choices"][1]["fn"]
+            serializer = schema["serialization"]["fn"]
+
+            compiled_from_dict = validator({"age": {"$gte": 18}})
+            self.assertIsInstance(compiled_from_dict, mongory.Matcher)
+            self.assertIs(validator(compiled_from_dict), compiled_from_dict)
+            self.assertTrue(validator('{"age": {"$gte": 18}}').match({"age": 21}))
+            self.assertEqual(serializer(compiled_from_dict), {"age": {"$gte": 18}})
+
+            # Invalid operator raises ValueError subclass (for Pydantic ValidationError / FastAPI 422)
+            with self.assertRaises(ValueError):
+                validator({"$nope": 1})
+        finally:
+            if old_mod is None:
+                sys.modules.pop("pydantic_core", None)
+            else:
+                sys.modules["pydantic_core"] = old_mod
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -21,6 +21,27 @@ m = mongory.compile(
 
 # One-shot check
 ok = mongory.match({"age": {op.GTE: 18}}, {"age": 21})
+
+# Compile directly from raw JSON string / bytes
+m_json = mongory.compile_json('{"age": {"$gte": 18}, "active": true}')
+```
+
+### Zero-Dependency Pydantic v2 / FastAPI Integration
+
+`mongory.Matcher` implements `__get_pydantic_core_schema__` (with zero runtime dependency on Pydantic). You can use `mongory.Matcher` directly as a field type on Pydantic v2 models and FastAPI request bodies:
+
+```python
+from pydantic import BaseModel
+import mongory
+
+class AlertRule(BaseModel):
+    name: str
+    condition: mongory.Matcher
+
+# Validates & compiles at parse time (bad operators -> Pydantic ValidationError / HTTP 422)
+rule = AlertRule.model_validate_json('{"name": "adults", "condition": {"age": {"$gte": 18}}}')
+rule.condition(user)      # compiled C99 matcher ready to run
+rule.model_dump_json()    # serializes back to JSON cleanly
 ```
 
 ### Reusable `mongory.Engine`

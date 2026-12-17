@@ -40,6 +40,7 @@ Links: [GitHub](https://github.com/mongoryhq/mongory-py) · [Interactive Playgro
 
 from __future__ import annotations
 
+import json
 import sys
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any, TypeVar
@@ -124,6 +125,29 @@ class Matcher:
         """Normalized condition dictionary (a fresh copy; mutating it does not affect the matcher)."""
         return _copy_tree(self._c_matcher.condition)
 
+    def compile_json(
+        self,
+        raw: str | bytes | bytearray,
+        *,
+        converters: Mapping[type, Callable[[Any], Any]] | None = None,
+        fields: Mapping[str, FieldGetter] | None = None,
+        field_resolvers: Mapping[type, FieldResolver] | None = None,
+        operators: Mapping[str, OperatorCompiler] | None = None,
+        max_depth: int | None = None,
+        max_nodes: int | None = None,
+    ) -> Matcher:
+        """Decode a JSON condition string/bytes and compile it using this engine's defaults."""
+        parsed = _parse_json_condition(raw)
+        return self.compile(
+            parsed,
+            converters=converters,
+            fields=fields,
+            field_resolvers=field_resolvers,
+            operators=operators,
+            max_depth=max_depth,
+            max_nodes=max_nodes,
+        )
+
     def match(self, record: Any) -> bool:
         """Return True if `record` satisfies the compiled query condition."""
         return self._c_matcher.match(record)
@@ -197,6 +221,29 @@ class Matcher:
         """Evaluate `record` and return `(matched, human_readable_trace_str)`."""
         matched, tree = self.trace_tree(record)
         return (matched, render_trace_tree(tree))
+
+    @classmethod
+    def __get_pydantic_core_schema__(cls, _source_type: Any, _handler: Any) -> Any:
+        """Zero-dependency Pydantic v2 / FastAPI hook for `field: mongory.Matcher`."""
+        from pydantic_core import core_schema
+
+        def _validate(value: Any) -> Matcher:
+            if isinstance(value, cls):
+                return value
+            if isinstance(value, (str, bytes, bytearray)):
+                return compile_json(value)
+            return cls(value)
+
+        return core_schema.json_or_python_schema(
+            json_schema=core_schema.no_info_after_validator_function(cls, core_schema.dict_schema()),
+            python_schema=core_schema.union_schema(
+                [
+                    core_schema.is_instance_schema(cls),
+                    core_schema.no_info_plain_validator_function(_validate),
+                ]
+            ),
+            serialization=core_schema.plain_serializer_function_ser_schema(lambda m: m.condition),
+        )
 
 
 class Engine:
@@ -294,6 +341,29 @@ class Engine:
             max_nodes=self._max_nodes if max_nodes is None else max_nodes,
         )
 
+    def compile_json(
+        self,
+        raw: str | bytes | bytearray,
+        *,
+        converters: Mapping[type, Callable[[Any], Any]] | None = None,
+        fields: Mapping[str, FieldGetter] | None = None,
+        field_resolvers: Mapping[type, FieldResolver] | None = None,
+        operators: Mapping[str, OperatorCompiler] | None = None,
+        max_depth: int | None = None,
+        max_nodes: int | None = None,
+    ) -> Matcher:
+        """Decode a JSON condition string/bytes and compile it using this engine's defaults."""
+        parsed = _parse_json_condition(raw)
+        return self.compile(
+            parsed,
+            converters=converters,
+            fields=fields,
+            field_resolvers=field_resolvers,
+            operators=operators,
+            max_depth=max_depth,
+            max_nodes=max_nodes,
+        )
+
     def match(
         self,
         condition: Mapping[str, Any] | None,
@@ -318,6 +388,18 @@ class Engine:
         ).match(record)
 
 
+def _parse_json_condition(raw: str | bytes | bytearray) -> Mapping[str, Any] | None:
+    if not isinstance(raw, (str, bytes, bytearray)):
+        raise InvalidConditionError(f"JSON condition must be str, bytes, or bytearray, got {type(raw).__name__}")
+    try:
+        parsed = json.loads(raw)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise InvalidConditionError(f"Invalid JSON condition: {exc}") from exc
+    if parsed is not None and not isinstance(parsed, dict):
+        raise InvalidConditionError(f"JSON condition root must be a JSON object or null, got {type(parsed).__name__}")
+    return parsed
+
+
 def compile(
     condition: Mapping[str, Any] | None = None,
     *,
@@ -331,6 +413,29 @@ def compile(
     """Compile a MongoDB-style query condition into a reusable `Matcher`."""
     return Matcher(
         condition,
+        converters=converters,
+        fields=fields,
+        field_resolvers=field_resolvers,
+        operators=operators,
+        max_depth=max_depth,
+        max_nodes=max_nodes,
+    )
+
+
+def compile_json(
+    raw: str | bytes | bytearray,
+    *,
+    converters: Mapping[type, Callable[[Any], Any]] | None = None,
+    fields: Mapping[str, FieldGetter] | None = None,
+    field_resolvers: Mapping[type, FieldResolver] | None = None,
+    operators: Mapping[str, OperatorCompiler] | None = None,
+    max_depth: int = DEFAULT_MAX_DEPTH,
+    max_nodes: int = DEFAULT_MAX_NODES,
+) -> Matcher:
+    """Decode a UTF-8 JSON condition string/bytes and compile it into a reusable `Matcher`."""
+    parsed = _parse_json_condition(raw)
+    return compile(
+        parsed,
         converters=converters,
         fields=fields,
         field_resolvers=field_resolvers,
@@ -379,6 +484,7 @@ __all__ = [
     "Engine",
     "Matcher",
     "compile",
+    "compile_json",
     "match",
     "op",
     "operator",

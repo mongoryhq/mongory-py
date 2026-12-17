@@ -48,6 +48,8 @@ class Matcher:
     def explain(self) -> str: ...
     def trace_tree(self, record: Any) -> tuple[bool, dict[str, Any]]: ...
     def trace(self, record: Any) -> tuple[bool, str]: ...
+    @classmethod
+    def __get_pydantic_core_schema__(cls, _source_type: Any, _handler: Any) -> Any: ...
 
 class Engine:
     def __init__(
@@ -72,6 +74,17 @@ class Engine:
         max_depth: int | None = None,
         max_nodes: int | None = None,
     ) -> Matcher: ...
+    def compile_json(
+        self,
+        raw: str | bytes | bytearray,
+        *,
+        converters: Mapping[type, Callable[[Any], Any]] | None = None,
+        fields: Mapping[str, FieldGetter] | None = None,
+        field_resolvers: Mapping[type, FieldResolver] | None = None,
+        operators: Mapping[str, OperatorCompiler] | None = None,
+        max_depth: int | None = None,
+        max_nodes: int | None = None,
+    ) -> Matcher: ...
     def match(
         self,
         condition: Mapping[str, Any] | None,
@@ -87,6 +100,17 @@ class Engine:
 
 def compile(
     condition: Mapping[str, Any] | None = None,
+    *,
+    converters: Mapping[type, Callable[[Any], Any]] | None = None,
+    fields: Mapping[str, FieldGetter] | None = None,
+    field_resolvers: Mapping[type, FieldResolver] | None = None,
+    operators: Mapping[str, OperatorCompiler] | None = None,
+    max_depth: int = ...,
+    max_nodes: int = ...,
+) -> Matcher: ...
+
+def compile_json(
+    raw: str | bytes | bytearray,
     *,
     converters: Mapping[type, Callable[[Any], Any]] | None = None,
     fields: Mapping[str, FieldGetter] | None = None,
