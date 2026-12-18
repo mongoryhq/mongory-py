@@ -87,6 +87,64 @@ class TestMongoryQBuilder(unittest.TestCase):
         self.assertTrue(m_custom.match({"n": 4}))
         self.assertFalse(m_custom.match({"n": 3}))
 
+    def test_edge_cases_flattening_repr_and_errors(self) -> None:
+        # Q() empty and single-dict paths
+        self.assertEqual(Q().to_dict(), {})
+        self.assertEqual(Q({"a": 1}).to_dict(), {"a": 1})
+        with self.assertRaises(TypeError):
+            Q(123)  # type: ignore[arg-type]
+
+        # Expr mapping helpers, repr, and NotImplemented operator guards
+        e = Q(a=1, b=2)
+        self.assertEqual(len(e), 2)
+        self.assertIn("Expr(", repr(e))
+        with self.assertRaises(TypeError):
+            _ = e & 1  # type: ignore[operator]
+        with self.assertRaises(TypeError):
+            _ = 1 & e  # type: ignore[operator]
+        with self.assertRaises(TypeError):
+            _ = e | 1  # type: ignore[operator]
+        with self.assertRaises(TypeError):
+            _ = 1 | e  # type: ignore[operator]
+
+        # and_ flattening (empty/None, sibling + $and, exact duplicate, duplicate conflict)
+        flat_and = and_(
+            None,
+            {},
+            {"x": 1, "$and": [{"y": 2}, {"z": 3}]},
+            {"x": 1},
+            {"k": 1},
+            {"k": 2},
+            {"k": 2},
+        )
+        self.assertEqual(flat_and["x"], 1)
+        self.assertEqual(flat_and["y"], 2)
+        self.assertEqual(flat_and["z"], 3)
+        self.assertEqual(flat_and["$and"], [{"k": 2}])
+
+        # or_ flattening (single branch collapse, dedupe, nested $or, absorbing {})
+        self.assertEqual(or_(F.a == 1).to_dict(), {"a": {"$eq": 1}})
+        self.assertEqual(or_(F.a == 1, F.a == 1).to_dict(), {"a": {"$eq": 1}})
+        nested_or = or_(or_(F.a == 1, F.b == 2), F.c == 3)
+        self.assertEqual(len(nested_or["$or"]), 3)
+        self.assertEqual(or_({"$or": [{"a": 1}, {}]}).to_dict(), {})
+
+        # FieldRef & _FieldRoot repr, nested string indexing, regex without options, and error guards
+        ref = F.user["a.b"]
+        self.assertEqual(ref.path, r"user.a\.b")
+        self.assertEqual(repr(ref), r"FieldRef('user.a\\.b')")
+        self.assertEqual(F.name.regex(r"^ann").to_dict(), {"name": {"$regex": r"^ann"}})
+        with self.assertRaises(AttributeError):
+            _ = getattr(F, "__deepcopy__")
+        with self.assertRaises(AttributeError):
+            _ = getattr(F.user, "__deepcopy__")
+        with self.assertRaises(KeyError):
+            _ = F[""]
+        with self.assertRaises(KeyError):
+            _ = F.user[""]
+        with self.assertRaises(KeyError):
+            _ = F.user[True]  # type: ignore[index]
+
 
 if __name__ == "__main__":
     unittest.main()
