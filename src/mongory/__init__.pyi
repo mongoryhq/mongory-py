@@ -118,6 +118,7 @@ def compile(
     fields: Mapping[str, FieldGetter] | None = None,
     field_resolvers: Mapping[type, FieldResolver] | None = None,
     operators: Mapping[str, OperatorCompiler] | None = None,
+    attr_access: bool = False,
     max_depth: int = ...,
     max_nodes: int = ...,
 ) -> Matcher: ...
@@ -129,6 +130,7 @@ def compile_json(
     fields: Mapping[str, FieldGetter] | None = None,
     field_resolvers: Mapping[type, FieldResolver] | None = None,
     operators: Mapping[str, OperatorCompiler] | None = None,
+    attr_access: bool = False,
     max_depth: int = ...,
     max_nodes: int = ...,
 ) -> Matcher: ...
@@ -141,6 +143,7 @@ def match(
     fields: Mapping[str, FieldGetter] | None = None,
     field_resolvers: Mapping[type, FieldResolver] | None = None,
     operators: Mapping[str, OperatorCompiler] | None = None,
+    attr_access: bool = False,
     max_depth: int = ...,
     max_nodes: int = ...,
 ) -> bool: ...

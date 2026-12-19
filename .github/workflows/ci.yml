@@ -74,10 +74,15 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Build C extension and install coverage + diff-cover
+      - name: Build C extension and install coverage + diff-cover + mypy
         run: |
           python scripts/build_ext.py
-          python -m pip install coverage diff-cover
+          python -m pip install coverage diff-cover mypy
+
+      - name: Verify public .pyi stubs with mypy --strict
+        env:
+          MYPYPATH: src
+        run: mypy --strict scripts/check_typing.py
 
       - name: Run Python coverage gate (>= 95%) and export LCOV
         env:

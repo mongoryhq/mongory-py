@@ -8,7 +8,7 @@ import mongory
 from mongory.q import F, Q, nor
 
 rule = (
-    (F.active == True)
+    F.active.eq(True)
     & (F.age >= 18) & (F.age < 65)
     & (F.tags.in_(["py", "go"]) | F.name.regex(r"^A", "i"))
     & ~Q(status="banned")
