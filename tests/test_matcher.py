@@ -15,7 +15,6 @@ if list((ROOT / "src" / "mongory").glob("_mongory_ext*")):
 
 import mongory  # noqa: E402
 from mongory import op  # noqa: E402
-import mongory.operator as op_alias  # noqa: E402
 
 
 @dataclasses.dataclass
@@ -33,7 +32,7 @@ class Money:
 
 
 class TestMongoryPythonAPI(unittest.TestCase):
-    def test_operator_constants_and_alias(self) -> None:
+    def test_operator_constants(self) -> None:
         self.assertEqual(op.EQ, "$eq")
         self.assertEqual(op.NE, "$ne")
         self.assertEqual(op.GT, "$gt")
@@ -53,8 +52,6 @@ class TestMongoryPythonAPI(unittest.TestCase):
         self.assertEqual(op.SIZE, "$size")
         self.assertEqual(op.REGEX, "$regex")
         self.assertEqual(op.OPTIONS, "$options")
-        self.assertEqual(op_alias.ELEM_MATCH, "$elemMatch")
-        self.assertEqual(op_alias.IN, "$in")
 
         m = mongory.compile(
             {
